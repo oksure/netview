@@ -1,25 +1,29 @@
 import React,{useMemo,useState,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Network,Upload,Search,Waypoints,ArrowUpRight,ArrowLeft,LocateFixed,Table2,Sparkles,ArrowUp,Database,Layers,ChevronRight,Focus,SlidersHorizontal} from 'lucide-react'
+import {Network,Upload,Search,Waypoints,ArrowUpRight,ArrowLeft,LocateFixed,Table2,Sparkles,ArrowUp,Database,Layers,ChevronRight,Focus,SlidersHorizontal,Pause,Play,Pin,PinOff,Tags,BookOpen} from 'lucide-react'
 import ForceGraphCanvas from './ForceGraphCanvas'
 import Import from './Import'
-import sample from './sample'
+import {catalog} from './datasets'
+import {canShowAll,projectGraph} from './viewGraph'
 import {indexGraph,inquire,other} from './inquiry'
 import './style.css'
+import './layoutbar.css'
 
 const colors=['#378c78','#cd795d','#688dcc','#a081aa','#aa8b43','#699eaa']
 const fmt=v=>String(v??'')
-function Workspace({g,open,isSample}){
- const [path,setPath]=useState([g.nodes[0].id]),[query,search]=useState(''),[tab,selectTab]=useState('map'),[fit,setFit]=useState(0)
+function Workspace({g,open,entry,choose,local}){
+ const initial=entry?.key==='lesmis'?(g.nodes.find(n=>n.label==='Valjean')?.id??g.nodes[0].id):g.nodes[0].id
+ const [path,setPath]=useState([initial]),[query,search]=useState(''),[tab,selectTab]=useState('map'),[fit,setFit]=useState(0)
+ const [scope,setScope]=useState(entry&&canShowAll(g)?'all':'ego'),[mode,setMode]=useState('force'),[frozen,freeze]=useState(false)
+ const [unpin,clearPins]=useState(0),[pin,togglePin]=useState(0),[pins,countPins]=useState(0),[labels,setLabels]=useState(true)
  const [question,setQuestion]=useState(''),[busy,setBusy]=useState(false),[answers,setAnswers]=useState(new Map()),[warning,setWarning]=useState('')
  const lock=useRef(false)
  const idx=useMemo(()=>indexGraph(g),[g]), id=path.at(-1), node=idx.nodes.get(id), rows=idx.adjacent.get(id)
  const peers=useMemo(()=>[...new Set(rows.map(e=>other(e,id)).filter(k=>k!==id))],[rows,id])
  const types=useMemo(()=>new Map([...new Set(g.nodes.map(n=>n.type))].map((t,i)=>[t,colors[i%colors.length]])),[g])
- const graph=useMemo(()=>{
-   const ids=[id,...peers.slice(0,80)], visible=new Set(ids)
-   return {nodes:ids.map((k,i)=>{const n=idx.nodes.get(k);return {id:k,label:n.label,color:types.get(n.type),size:i===0?10:6}}),links:rows.filter(e=>visible.has(e.source)&&visible.has(e.target)).slice(0,400).map(e=>({source:e.source,target:e.target}))}
- },[id,peers,rows,idx,types])
+ const weighted=useMemo(()=>g.edges.some(e=>typeof e.weight==='number'),[g])
+ const graphFocus=scope==='all'?null:id
+ const graph=useMemo(()=>projectGraph(g,idx,types,graphFocus),[g,idx,types,graphFocus])
  const filtered=useMemo(()=>g.nodes.filter(n=>(n.label+' '+n.id).toLowerCase().includes(query.toLowerCase())).slice(0,80),[g,query])
  const [rowLimit,moreRows]=useState(40)
  function go(to){if(to===id)return;setPath(p=>[...p,to]);setQuestion('');setWarning('');moreRows(40)}
@@ -35,9 +39,10 @@ function Workspace({g,open,isSample}){
  }
  const answer=answers.get(id)
  return <>
- <header><a className="logo" href="./"><span><Network size={23}/></span>NetView <small>LAB</small></a><button className="primary" onClick={open}><Upload size={16}/> CSV 열기</button></header>
+ <header><a className="logo" href="./"><span><Network size={23}/></span>NetView <small>LAB</small></a><div className="dataActions"><label className="datasetPicker"><BookOpen size={15}/><select aria-label="데이터셋 선택" value={entry?.key??'local'} onChange={e=>choose(e.target.value)}>{catalog.map(c=><option key={c.key} value={c.key}>{c.graph.name}</option>)}{local&&<option value="local">{local.name} (내 CSV)</option>}</select></label><button className="primary" onClick={open}><Upload size={16}/> CSV 열기</button></div></header>
  <main>
- <aside className="library"><div className="overline"><Database size={14}/> DATASET</div><h2>{g.name}</h2><p className="muted">{isSample?'샘플 데이터':'로컬 CSV'} · {g.directed?'방향 그래프':'무방향 그래프'}</p>
+ <aside className="library"><div className="overline"><Database size={14}/> DATASET</div><h2>{g.name}</h2><p className="muted">{entry?'예제':'로컬 CSV'} · {g.directed?'방향 그래프':'무방향 그래프'} {entry?.url&&<a href={entry.url} target="_blank" rel="noreferrer">출처 ↗</a>}</p>
+ {entry&&entry.key!=='orbit'&&<a className="notice" href="/dataset-notices.txt" target="_blank" rel="noreferrer">데이터 설명 및 라이선스</a>}
  <div className="numbers"><div><b>{g.nodes.length.toLocaleString()}</b><span>Nodes</span></div><div><b>{g.edges.length.toLocaleString()}</b><span>Edges</span></div></div>
  <div className="indexHead"><span>노드 목록</span><span className="muted">{g.nodes.length}</span></div><label className="search"><Search size={16}/><input value={query} onChange={e=>search(e.target.value)} placeholder="이름 또는 ID 검색" aria-label="노드 검색"/></label>
  <nav aria-label="노드 목록">{filtered.map(n=><button className={n.id===id?'active':''} key={n.id} onClick={()=>go(n.id)}><i style={{background:types.get(n.type)}}/>{n.label}<ChevronRight size={14}/></button>)}{!filtered.length&&<p>검색 결과 없음</p>}</nav>
@@ -45,9 +50,17 @@ function Workspace({g,open,isSample}){
  <section className="center"><div className="viewHead"><div><div className="overline"><Waypoints size={14}/> EXPLORER</div><h1>Network explorer</h1></div><div className="tabs"><button title="그래프 보기" aria-pressed={tab==='map'} onClick={()=>selectTab('map')}><Network size={16}/>그래프</button><button title="근거 행 보기" aria-pressed={tab==='table'} onClick={()=>selectTab('table')}><Table2 size={16}/>관계 표</button></div></div>
  <div className="trail"><button className="icon" disabled={path.length<2} onClick={back} title="이전 노드" aria-label="이전 노드"><ArrowLeft size={16}/></button>
  {path.slice(-3).map((k,i,arr)=><React.Fragment key={i}>{i>0&&<ChevronRight size={12}/>}<button onClick={()=>{setPath(path.slice(0,path.length-arr.length+i+1));setWarning('')}}>{idx.nodes.get(k).label}</button></React.Fragment>)}</div>
- {tab==='map'?<div className="plot"><div className="plotnote"><span className="live"/>1-hop neighborhood</div><ForceGraphCanvas key={id} data={graph} selectedNodeId={id} onNodeClick={n=>go(n.id)} directed={g.directed} linkDistance={100} chargeStrength={-220} simResetTrigger={fit}/>
- <button className="fit icon" title="화면 맞춤" aria-label="화면 맞춤" onClick={()=>setFit(v=>v+1)}><LocateFixed size={18}/></button></div>:
- <div className="tablewrap"><table><thead><tr><th>CSV 행¹</th><th>Source</th><th>관계</th><th>Target</th></tr></thead><tbody>{rows.slice(0,rowLimit).map((e,i)=><tr key={i}><td>#{e.row}</td><td><button onClick={()=>go(e.source)}>{idx.nodes.get(e.source).label}</button></td><td>{e.relation}</td><td><button onClick={()=>go(e.target)}>{idx.nodes.get(e.target).label}</button></td></tr>)}</tbody></table>{!rows.length&&<p>연결된 엣지가 없습니다.</p>}{rows.length>rowLimit&&<button onClick={()=>moreRows(v=>v+40)}>다음 40개</button>}<small>¹ 헤더를 포함한 CSV 레코드 번호</small></div>}
+ {tab==='map'&&<div className="layoutbar">
+ <label><span>범위</span> <select aria-label="탐색 범위" value={scope} onChange={e=>setScope(e.target.value)}><option value="all" disabled={!canShowAll(g)}>전체{!canShowAll(g)?' (크기 제한)':''}</option><option value="ego">선택 노드 주변</option></select></label>
+ <label><span>배치</span> <select aria-label="레이아웃" value={mode} onChange={e=>setMode(e.target.value)}><option value="force">Force · 힘 기반</option><option value="circle">Circle · 원형</option>{types.size>=2&&types.size<=8&&<option value="columns">유형별 열</option>}</select></label>
+ <button aria-label="배치 정지" title={frozen?'자동 배치 재개':'현재 배치 정지'} aria-pressed={frozen} disabled={mode!=='force'} onClick={()=>freeze(v=>!v)}>{frozen?<Play size={15}/>:<Pause size={15}/>}</button>
+ <button aria-label="선택 노드 핀 전환" title="선택 노드 고정 / 해제 (드래그해도 고정)" onClick={()=>togglePin(v=>v+1)}><Pin size={15}/></button>
+ <button aria-label="모든 핀 해제" title="모든 노드 고정 해제" disabled={!pins} onClick={()=>clearPins(v=>v+1)}><PinOff size={15}/><span>{pins}</span></button>
+ <button title="노드 이름" aria-label="노드 이름 표시" aria-pressed={labels} onClick={()=>setLabels(v=>!v)}><Tags size={15}/></button>
+ </div>}
+ <div className="plot" hidden={tab!=='map'}><ForceGraphCanvas data={graph} selectedNodeId={id} onNodeClick={n=>go(n.id)} directed={g.directed} showLabels={labels} mode={mode} frozen={frozen} fitTrigger={fit} pinTrigger={pin} unpinTrigger={unpin} onPinsChange={countPins} linkDistance={70} chargeStrength={-120}/>
+ <button className="fit icon" title="화면 맞춤" aria-label="화면 맞춤" onClick={()=>setFit(v=>v+1)}><LocateFixed size={18}/></button></div>
+ {tab==='table'&&<div className="tablewrap"><table><thead><tr><th>CSV 행¹</th><th>Source</th><th>관계</th><th>Target</th>{weighted&&<th>가중치</th>}</tr></thead><tbody>{rows.slice(0,rowLimit).map((e,i)=><tr key={i}><td>#{e.row}</td><td><button onClick={()=>go(e.source)}>{idx.nodes.get(e.source).label}</button></td><td>{e.relation}</td><td><button onClick={()=>go(e.target)}>{idx.nodes.get(e.target).label}</button></td>{weighted&&<td>{e.weight??"—"}</td>}</tr>)}</tbody></table>{!rows.length&&<p>연결된 엣지가 없습니다.</p>}{rows.length>rowLimit&&<button onClick={()=>moreRows(v=>v+40)}>다음 40개</button>}<small>¹ 헤더를 포함한 CSV 레코드 번호</small></div>}
  <div className="legend">{[...types].slice(0,8).map(([t,c])=><span key={t}><i style={{background:c}}/>{t}</span>)}<span className="muted">{graph.nodes.length} nodes · {graph.links.length} edges 표시</span></div>
  </section>
  <aside className="inspector"><div className="overline"><Focus size={14}/> NODE INSPECTOR</div><h2 data-testid="focus">{node.label}</h2><span className="type"><i style={{background:types.get(node.type)}}/>{node.type}</span>
@@ -59,5 +72,9 @@ function Workspace({g,open,isSample}){
  </aside></main>
  </>
 }
-function App(){const [g,set]=useState(sample),[open,show]=useState(false),[revision,bump]=useState(0);return <><Workspace key={revision} g={g} isSample={g===sample} open={()=>show(true)}/>{open&&<Import onClose={()=>show(false)} onLoad={d=>{set(d);bump(v=>v+1);show(false)}}/>}</>}
+function App(){
+ const [key,select]=useState('lesmis'),[local,setLocal]=useState(null),[open,show]=useState(false),[revision,bump]=useState(0)
+ const entry=catalog.find(c=>c.key===key),g=entry?.graph??local
+ return <><Workspace key={key+':'+revision} g={g} local={local} entry={entry} choose={select} open={()=>show(true)}/>{open&&<Import onClose={()=>show(false)} onLoad={d=>{setLocal(d);select('local');bump(v=>v+1);show(false)}}/>}</>
+}
 createRoot(document.getElementById('root')).render(<App/>)

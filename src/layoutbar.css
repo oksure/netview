@@ -1,0 +1,13 @@
+.dataActions,.datasetPicker,.layoutbar,.layoutbar label,.layoutbar button{display:flex;align-items:center}
+.dataActions{gap:10px;min-width:0}.datasetPicker{gap:6px;padding:4px 8px;border:1px solid #cad7cf;border-radius:4px;background:white;min-width:0}
+.datasetPicker select,.layoutbar select{border:0;background:transparent;color:inherit;font:inherit;min-width:0;max-width:100%;cursor:pointer}
+.layoutbar{padding:6px 15px;gap:5px 9px;flex-wrap:wrap;border-bottom:1px solid #dce4de;background:#fbfcfa;font-size:12px}
+.layoutbar label{gap:4px;color:#54695f}.layoutbar select{color:#26493c;font-weight:600}
+.layoutbar button{height:30px;min-width:30px;justify-content:center;gap:3px;border-radius:4px;border:1px solid #d7dfd8;background:white}
+.layoutbar [aria-pressed=true]{background:#deeee4;border-color:#97b7a4}
+.library .muted a{white-space:nowrap;color:#466e5d}
+.notice{font-size:11px;color:#60746a;margin-top:3px}
+@media(max-width:510px){.layoutbar label>span{display:none}.center .layoutbar{display:grid;grid-template-columns:minmax(43px,1fr) minmax(80px,1.4fr) repeat(4,30px);gap:4px}.layoutbar select{width:100%}}
+.dataActions .primary{white-space:nowrap;flex:none}
+@media(max-width:510px){header:has(.dataActions){height:auto;min-height:52px;padding-block:6px;gap:7px}header .logo{font-size:18px;gap:4px}header .logo>span{width:26px;height:26px}header .logo small{display:none}.dataActions .primary{font-size:12px;padding:6px}.dataActions .datasetPicker select{max-width:27vw}.dataActions .datasetPicker svg{display:none}}
+@media(max-width:780px){.datasetPicker{padding:3px 4px}.datasetPicker select{max-width:26vw}.dataActions{gap:5px}.layoutbar{gap:3px 5px;padding:4px 8px}.center{min-height:405px}.layoutbar button{min-width:29px}.layoutbar label{gap:2px}}

@@ -2,6 +2,7 @@ import React from "react";
 
 import { useRef, useCallback, useEffect, useState, useMemo } from "react";
 import ForceGraph2D from "react-force-graph-2d";
+import { createLayoutStore, geometryFitsViewport, visibleLabelIds } from "./layout.js";
 
 export interface GraphNode {
   id: string;
@@ -12,6 +13,8 @@ export interface GraphNode {
   y?: number;
   vx?: number;
   vy?: number;
+  fx?: number;
+  fy?: number;
   [key: string]: unknown;
 }
 
@@ -27,7 +30,9 @@ export interface GraphData {
   links: GraphLink[];
 }
 
-interface Props {
+export type LayoutMode = "force" | "circle" | "columns";
+
+export interface Props {
   data: GraphData;
   gravity?: number;
   chargeStrength?: number;
@@ -39,11 +44,15 @@ interface Props {
   showLabels?: boolean;
   showEdges?: boolean;
   showTooltip?: boolean;
-  /** externally-selected node id, so canvas can re-center */
   directed?: boolean;
+  /** Externally selected node; camera changes never reset node positions. */
   selectedNodeId?: string | null;
-  /** Increment to trigger a simulation reset (clear pinned positions + reheat). */
-  simResetTrigger?: number;
+  mode?: LayoutMode;
+  frozen?: boolean;
+  fitTrigger?: number;
+  unpinTrigger?: number;
+  pinTrigger?: number;
+  onPinsChange?: (count: number) => void;
 }
 
 const GROUP_COLORS = [
@@ -69,16 +78,47 @@ export default function ForceGraphCanvas({
   visibleGroups,
   showLabels = true,
   showEdges = true,
+  showTooltip = true,
   selectedNodeId,
   directed = false,
-  simResetTrigger = 0,
+  mode = "force",
+  frozen = false,
+  fitTrigger = 0,
+  unpinTrigger = 0,
+  pinTrigger = 0,
+  onPinsChange,
 }: Props) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const fgRef = useRef<any>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const pendingFitRef = useRef(true);
-  const [dims, setDims] = useState({ width: 800, height: 600 });
+  const automaticFitRef = useRef(true);
+  const previousModeRef = useRef(mode);
+  const triggersRef = useRef({ fitTrigger, unpinTrigger, pinTrigger });
+  const pinsCallbackRef = useRef(onPinsChange);
+  pinsCallbackRef.current = onPinsChange;
+  const pinCountRef = useRef(-1);
+  const storeRef = useRef<ReturnType<typeof createLayoutStore> | null>(null);
+  if (!storeRef.current) storeRef.current = createLayoutStore();
+  const store = storeRef.current;
+  const labelIdsRef = useRef(new Set<string>());
+  const [dims, setDims] = useState({ width: 0, height: 0 });
+  const hasDimensions = dims.width > 0 && dims.height > 0;
   const [hoverNodeId, setHoverNodeId] = useState<string | null>(null);
+
+  const publishPins = useCallback(() => {
+    const count = store.pins.size;
+    if (count === pinCountRef.current) return;
+    pinCountRef.current = count;
+    pinsCallbackRef.current?.(count);
+  }, [store]);
+
+  // D3 receives private, canonical objects so selection and scope reentry retain pins.
+  // The owning Workspace key, not the selected node, is the dataset reset boundary.
+  const layoutData = useMemo<GraphData>(
+    () => store.prepare(data, mode, frozen),
+    [data, mode, frozen, store]
+  );
 
   // Build adjacency map for neighbor lookups
   const adjacency = useMemo(() => {
@@ -107,13 +147,19 @@ export default function ForceGraphCanvas({
     if (!el) return;
     const obs = new ResizeObserver((entries) => {
       const { width, height } = entries[0].contentRect;
-      setDims({ width, height });
+      if (width <= 0 || height <= 0) return;
+      setDims(previous => {
+        if (previous.width === width && previous.height === height) return previous;
+        pendingFitRef.current = true;
+        automaticFitRef.current = true;
+        return { width, height };
+      });
     });
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
 
-  // Update physics forces when sliders change
+  // Update physics without touching positions or user pins.
   useEffect(() => {
     const fg = fgRef.current;
     if (!fg) return;
@@ -123,26 +169,32 @@ export default function ForceGraphCanvas({
     if (center?.strength) center.strength(gravity);
     const link = fg.d3Force("link");
     if (link?.distance) link.distance(linkDistance);
+    if (previousModeRef.current !== mode) {
+      pendingFitRef.current = true;
+      automaticFitRef.current = true;
+      previousModeRef.current = mode;
+    }
     fg.d3ReheatSimulation();
-  }, [gravity, chargeStrength, linkDistance]);
+    publishPins();
+  }, [gravity, chargeStrength, linkDistance, layoutData, mode, publishPins, hasDimensions]);
 
   // Memoize the value, not the function — passing a fresh {nodes, links} object on every
   // render makes react-force-graph treat the data as new and re-init the simulation,
   // which causes the whole canvas to jump on hover state changes.
   const filteredData = useMemo<GraphData>(() => {
-    if (!visibleGroups || visibleGroups.size === 0) return data;
+    if (!visibleGroups || visibleGroups.size === 0) return layoutData;
     const nodeIds = new Set(
-      data.nodes.filter((n) => !n.group || visibleGroups.has(n.group)).map((n) => n.id)
+      layoutData.nodes.filter((n) => n.group === undefined || visibleGroups.has(n.group)).map((n) => n.id)
     );
     return {
-      nodes: data.nodes.filter((n) => nodeIds.has(n.id)),
-      links: data.links.filter((l) => {
+      nodes: layoutData.nodes.filter((n) => nodeIds.has(n.id)),
+      links: layoutData.links.filter((l) => {
         const src = getNodeId(l.source as GraphNode | string);
         const tgt = getNodeId(l.target as GraphNode | string);
         return nodeIds.has(src) && nodeIds.has(tgt);
       }),
     };
-  }, [data, visibleGroups]);
+  }, [layoutData, visibleGroups]);
 
   // A1: Hover highlight
   const handleNodeHover = useCallback((node: GraphNode | null) => {
@@ -152,13 +204,9 @@ export default function ForceGraphCanvas({
     }
   }, []);
 
-  // A2: Click → center camera
+  // Selection highlights a node without replacing a deliberately panned camera.
   const handleNodeClick = useCallback((node: GraphNode) => {
     onNodeClick?.(node);
-    const fg = fgRef.current;
-    if (fg && node.x !== undefined && node.y !== undefined) {
-      fg.centerAt(node.x, node.y, 400);
-    }
   }, [onNodeClick]);
 
   // A3: Background click → deselect
@@ -166,46 +214,87 @@ export default function ForceGraphCanvas({
     onBackgroundClick?.();
   }, [onBackgroundClick]);
 
-  // Center on externally-selected node (e.g. clicking neighbor in sidebar)
+  // Commands are edge-triggered; changing selection must not replay a pin command.
   useEffect(() => {
-    if (!selectedNodeId || !fgRef.current) return;
-    const node = data.nodes.find((n) => n.id === selectedNodeId);
-    if (node && node.x !== undefined && node.y !== undefined) {
-      fgRef.current.centerAt(node.x, node.y, 400);
-    }
-  }, [selectedNodeId, data.nodes]);
-
-  // Reset simulation when trigger increments.
-  // - Zero velocities so reheat doesn't compound prior momentum.
-  // - Mark pendingFit so the camera refits after the simulation actually settles
-  //   (handled in onEngineStop). This prevents visible drift from rapid R presses.
-  useEffect(() => {
-    if (simResetTrigger === 0) return;
-    const fg = fgRef.current;
-    if (!fg) return;
-    data.nodes.forEach((n) => {
-      const m = n as Record<string, unknown>;
-      delete m.fx;
-      delete m.fy;
-      m.vx = 0;
-      m.vy = 0;
-    });
-    pendingFitRef.current = true;
-    fg.d3ReheatSimulation();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [simResetTrigger]);
-
-  // Fires when the d3 simulation settles. Refit the camera if a reset is pending,
-  // collapsing any transient drift across rapid R presses into a single final fit.
-  const handleEngineStop = useCallback(() => {
-    if (!pendingFitRef.current) return;
+    if (fitTrigger === triggersRef.current.fitTrigger) return;
+    triggersRef.current.fitTrigger = fitTrigger;
     pendingFitRef.current = false;
-    fgRef.current?.zoomToFit?.(400, 60);
+    automaticFitRef.current = false;
+    fgRef.current?.zoomToFit?.(400, Math.min(60, dims.width * 0.12, dims.height * 0.12));
+  }, [fitTrigger, dims]);
+
+  useEffect(() => {
+    if (unpinTrigger === triggersRef.current.unpinTrigger) return;
+    triggersRef.current.unpinTrigger = unpinTrigger;
+    store.unpinAll();
+    publishPins();
+    fgRef.current?.d3ReheatSimulation();
+  }, [unpinTrigger, store, publishPins]);
+
+  useEffect(() => {
+    if (pinTrigger === triggersRef.current.pinTrigger) return;
+    triggersRef.current.pinTrigger = pinTrigger;
+    if (!selectedNodeId) return;
+    store.togglePin(selectedNodeId);
+    publishPins();
+    fgRef.current?.d3ReheatSimulation();
+  }, [pinTrigger, selectedNodeId, store, publishPins]);
+
+  const handleNodeDragEnd = useCallback((node: GraphNode) => {
+    store.pin(node);
+    publishPins();
+  }, [store, publishPins]);
+
+  const labelText = useCallback((node: GraphNode) => {
+    const label = String(node.name ?? node.label ?? node.id);
+    const limit = node.id === selectedNodeId || node.id === hoverNodeId ? 48 : 24;
+    return label.length > limit ? `${label.slice(0, limit - 3)}...` : label;
+  }, [selectedNodeId, hoverNodeId]);
+
+  const prepareLabels = useCallback((ctx: CanvasRenderingContext2D, scale: number) => {
+    // Kapsule applies canvas dimensions asynchronously. Fit on the first actual
+    // frame at the measured size, not the old 800x600 viewport or engine cooldown.
+    const pixelRatio = window.devicePixelRatio || 1;
+    if (pendingFitRef.current && dims.width > 0 && dims.height > 0 &&
+        Math.abs(ctx.canvas.width / pixelRatio - dims.width) < 2 &&
+        Math.abs(ctx.canvas.height / pixelRatio - dims.height) < 2 &&
+        filteredData.nodes.every(node => Number.isFinite(node.x) && Number.isFinite(node.y))) {
+      pendingFitRef.current = false;
+      fgRef.current?.zoomToFit?.(0, Math.min(60, dims.width * 0.12, dims.height * 0.12));
+    }
+    const priority = new Set(highlightNodeIds);
+    if (selectedNodeId) priority.add(selectedNodeId);
+    if (hoverNodeId) priority.add(hoverNodeId);
+    ctx.font = `${11 / Math.max(scale, 0.01)}px Inter, sans-serif`;
+    labelIdsRef.current = visibleLabelIds(filteredData.nodes, scale,
+      (node: GraphNode) => ctx.measureText(labelText(node)).width * scale, priority);
+  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims]);
+
+  const fitGeometry = useCallback(() => {
+    fgRef.current?.zoomToFit?.(0, Math.min(60, dims.width * 0.12, dims.height * 0.12));
+  }, [dims]);
+
+  const keepGeometryVisible = useCallback((ctx: CanvasRenderingContext2D, scale: number) => {
+    const fg = fgRef.current, ratio = window.devicePixelRatio || 1;
+    if (!fg || !automaticFitRef.current || dims.width <= 0 || dims.height <= 0 ||
+        Math.abs(ctx.canvas.width / ratio - dims.width) >= 2 ||
+        Math.abs(ctx.canvas.height / ratio - dims.height) >= 2) return;
+    if (!geometryFitsViewport(filteredData.nodes, dims.width, dims.height, scale,
+        (x: number, y: number) => fg.graph2ScreenCoords(x, y))) fitGeometry();
+  }, [dims, filteredData.nodes, fitGeometry]);
+
+  const handleEngineStop = useCallback(() => {
+    if (automaticFitRef.current) fitGeometry();
+  }, [fitGeometry]);
+
+  const stopAutomaticFit = useCallback(() => {
+    automaticFitRef.current = false;
+    pendingFitRef.current = false;
   }, []);
 
   const nodeCanvasObject = useCallback(
     (node: GraphNode, ctx: CanvasRenderingContext2D, globalScale: number) => {
-      const label = node.name ?? node.label ?? node.id;
+      const label = labelText(node);
       const color = node.color as string | undefined ?? GROUP_COLORS[(node.group ?? 0) % GROUP_COLORS.length];
       const isSearchHighlighted = node.id === selectedNodeId || highlightNodeIds?.has(node.id);
       const x = node.x ?? 0;
@@ -238,33 +327,47 @@ export default function ForceGraphCanvas({
         ctx.stroke();
       }
 
-      if (showLabels) {
-        const fontSize = Math.max(8, 12 / globalScale);
+      if (store.pins.has(node.id)) {
+        ctx.beginPath();
+        ctx.arc(x, y, r + 3 / globalScale, 0, 2 * Math.PI);
+        ctx.strokeStyle = "#a34f30";
+        ctx.lineWidth = 1.5 / globalScale;
+        ctx.setLineDash([2 / globalScale, 2 / globalScale]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      if (showLabels && labelIdsRef.current.has(node.id)) {
+        const fontSize = 11 / Math.max(globalScale, 0.01);
         ctx.font = `${fontSize}px Inter, sans-serif`;
         ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.lineWidth = 3 / globalScale;
+        ctx.strokeStyle = "#f7faf8";
+        ctx.strokeText(label, x, y + r + 3 / globalScale);
         ctx.fillStyle = isDimmed ? "rgba(46,68,64,0.2)" : "#233e38";
-        ctx.fillText(label, x, y + r + fontSize);
+        ctx.fillText(label, x, y + r + 3 / globalScale);
       }
 
       ctx.globalAlpha = 1;
     },
-    [highlightNodeIds, hoverNeighbors, hoverNodeId, showLabels, selectedNodeId]
+    [highlightNodeIds, hoverNeighbors, hoverNodeId, showLabels, selectedNodeId, labelText, store]
   );
 
   const linkColor = useCallback(
     (link: GraphLink) => {
-      if (!hoverNeighbors || !hoverNodeId) return "#a1afa9";
+      if (!hoverNeighbors || !hoverNodeId) return "rgba(99,126,117,0.32)";
       const src = getNodeId(link.source as GraphNode | string);
       const tgt = getNodeId(link.target as GraphNode | string);
       const isConnected = (src === hoverNodeId || tgt === hoverNodeId);
-      return isConnected ? "#60a5fa" : "rgba(51,65,85,0.1)";
+      return isConnected ? "#378c78" : "rgba(51,65,85,0.07)";
     },
     [hoverNeighbors, hoverNodeId]
   );
 
   const linkWidth = useCallback(
     (link: GraphLink) => {
-      if (!hoverNeighbors || !hoverNodeId) return link.value ? Math.min(link.value, 5) : 1;
+      if (!hoverNeighbors || !hoverNodeId) return link.value ? Math.min(Math.sqrt(link.value), 3) : 0.8;
       const src = getNodeId(link.source as GraphNode | string);
       const tgt = getNodeId(link.target as GraphNode | string);
       const isConnected = (src === hoverNodeId || tgt === hoverNodeId);
@@ -274,8 +377,9 @@ export default function ForceGraphCanvas({
   );
 
   return (
-    <div ref={containerRef} className="w-full h-full">
-      <ForceGraph2D
+    <div ref={containerRef} className="w-full h-full" style={{ width: "100%", height: "100%", minHeight: 0 }}
+      onPointerDownCapture={stopAutomaticFit} onWheelCapture={stopAutomaticFit}>
+      {hasDimensions && <ForceGraph2D
         ref={fgRef}
         graphData={filteredData as Parameters<typeof ForceGraph2D>[0]["graphData"]}
         width={dims.width}
@@ -283,19 +387,28 @@ export default function ForceGraphCanvas({
         backgroundColor="rgba(0,0,0,0)"
         linkDirectionalArrowLength={directed ? 4 : 0}
         linkDirectionalArrowRelPos={0.85}
-        warmupTicks={30}
+        warmupTicks={mode === "force" && !frozen ? 30 : 0}
+        onRenderFramePre={prepareLabels}
+        onRenderFramePost={keepGeometryVisible}
+        nodeVal={(node) => Math.pow((Number(node.size ?? 5) + 3) / 4, 2)}
         nodeCanvasObject={nodeCanvasObject as Parameters<typeof ForceGraph2D>[0]["nodeCanvasObject"]}
         nodeCanvasObjectMode={() => "replace"}
         linkColor={showEdges ? linkColor as Parameters<typeof ForceGraph2D>[0]["linkColor"] : () => "rgba(0,0,0,0)"}
         linkWidth={showEdges ? linkWidth as Parameters<typeof ForceGraph2D>[0]["linkWidth"] : () => 0}
         onNodeClick={(node) => handleNodeClick(node as GraphNode)}
         onNodeHover={(node) => handleNodeHover(node as GraphNode | null)}
+        onNodeDragEnd={(node) => handleNodeDragEnd(node as GraphNode)}
         onBackgroundClick={handleBackgroundClick}
-        nodeLabel={() => ""}
-        cooldownTicks={100}
+        nodeLabel={(node) => {
+          if (!showTooltip) return "";
+          const text = document.createElement("span");
+          text.textContent = String(node.name ?? node.label ?? node.id);
+          return text;
+        }}
+        cooldownTicks={mode === "force" && !frozen ? 160 : 0}
         onEngineStop={handleEngineStop}
         nodeId="id"
-      />
+      />}
     </div>
   );
 }

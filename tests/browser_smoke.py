@@ -16,16 +16,75 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("request", lambda r: posts.append((r.url, r.post_data)) if r.method == "POST" else None)
     page.goto(args.url, wait_until="networkidle", timeout=25000)
-    expect(page.get_by_test_id("focus")).to_have_text("Orbit Studio")
+    expect(page.get_by_test_id("focus")).to_have_text("Valjean")
+    catalog = page.get_by_role("combobox",name="데이터셋 선택")
+    expect(catalog).to_have_value("lesmis")
+    expect(page.locator(".legend")).to_contain_text("77 nodes · 254 edges")
     canvas = page.locator("canvas").first
     expect(canvas).to_be_visible()
     page.wait_for_function("""() => {const c=document.querySelector('canvas'); if(!c?.width) return false;
       const a=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
       let n=0; for(let i=0;i<a.length;i+=4) if(a[i+3]>180 && a[i+1]-a[i]>20 && ++n>50)return true; return false}""")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # Count distinct foreground runs, rather than accepting one node at a canvas edge.
+    page.wait_for_function("""() => {const c=document.querySelector('canvas'), w=c.width,h=c.height;
+      const d=c.getContext('2d').getImageData(0,0,w,h).data; let runs=0;
+      for(let y=0;y<h;y+=3){let last=false;for(let x=0;x<w;x++){
+        const i=4*(y*w+x), dot=d[i]===55 && d[i+1]===140 && d[i+2]===120 && d[i+3]>220;
+        if(dot&&!last)runs++;last=dot;
+      }}return runs>24}""", timeout=2000)
     if args.shots:
       args.shots.mkdir(exist_ok=True, parents=True)
       page.screenshot(path=str(args.shots / ("mobile.png" if mobile else "desktop.png")))
+    mode = page.get_by_role("combobox",name="레이아웃")
+    scope = page.get_by_role("combobox",name="탐색 범위")
+    pin = page.get_by_role("button",name="선택 노드 핀 전환")
+    clear = page.get_by_role("button",name="모든 핀 해제")
+    freeze = page.get_by_role("button",name="배치 정지")
+    pin.click()
+    expect(clear).to_have_text("1")
+    page.locator(".peers button").first.click()
+    expect(clear).to_have_text("1")
+    scope.select_option("ego")
+    page.get_by_role("button",name="이전 노드").click()
+    expect(page.get_by_test_id("focus")).to_have_text("Valjean")
+    expect(clear).to_have_text("1")
+    freeze.click()
+    expect(freeze).to_have_attribute("aria-pressed","true")
+    clear.click()
+    expect(clear).to_be_disabled()
+    if not mobile:
+      # A real pointer drag (not the toolbar) should pin the node it lands on.
+      page.mouse.move(0,0)
+      page.wait_for_timeout(500)
+      pixel = canvas.evaluate("""c=>{const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
+        const ok=(x,y)=>{const i=4*(y*w+x);return d[i]===55&&d[i+1]===140&&d[i+2]===120&&d[i+3]>230};
+        let best=0,out=null; for(let y=12;y<h-12;y++)for(let x=12;x<w-12;x++){if(!ok(x,y))continue;
+          let r=1;while(r<=10&&ok(x-r,y)&&ok(x+r,y)&&ok(x,y-r)&&ok(x,y+r))r++;
+          if(r>best){best=r;out=[x*c.clientWidth/w,y*c.clientHeight/h]}}
+        return out}""")
+      assert pixel, "no visible node to drag"
+      box=canvas.bounding_box()
+      x,y=box["x"]+pixel[0],box["y"]+pixel[1]
+      page.mouse.move(x,y)
+      page.wait_for_timeout(120)
+      page.mouse.down()
+      page.mouse.move(x+18,y+13,steps=12)
+      page.mouse.up()
+      expect(clear).to_have_text("1")
+      clear.click()
+    freeze.click()
+    mode.select_option("circle")
+    expect(freeze).to_be_disabled()
+    page.get_by_role("button",name="화면 맞춤").click()
+    page.get_by_role("button",name="노드 이름 표시").click()
+    catalog.select_option("karate")
+    expect(page.locator(".legend")).to_contain_text("34 nodes · 78 edges")
+    catalog.select_option("davis")
+    expect(page.locator(".legend")).to_contain_text("32 nodes · 89 edges")
+    mode.select_option("columns")
+    expect(mode).to_have_value("columns")
+    expect(page.locator(".legend")).to_contain_text("Event")
     page.get_by_role("button", name="CSV 열기").click()
     dialog = page.get_by_role("dialog")
     files = ["id,label,type,region\n001,Alpha secret,Studio,서울\n002,Beta secret,Artist,Paris\n003,Isolated secret,Artist,Seoul",
@@ -58,6 +117,10 @@ with sync_playwright() as p:
       expect(page.locator('article li').last).to_contain_text("produces")
       assert len(posts)==1 and all('secret' not in str(body) for _,body in posts)
     assert not errors, errors
+    catalog.select_option("orbit")
+    expect(page.get_by_test_id("focus")).to_have_text("Orbit Studio")
+    catalog.select_option("local")
+    expect(page.get_by_test_id("focus")).to_have_text("Alpha secret")
     print("mobile" if mobile else "desktop","PASS")
     page.close()
   browser.close()
