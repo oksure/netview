@@ -16,11 +16,11 @@ Force mode reveals topology; pause it to compare a stable map. Drag a node to pi
 
 Files stay in memory. Reloading clears the session. There is no account, file sync, or server-side graph storage. Up to 5 MiB and 10,000 data records per file. Evidence numbers identify CSV records, including the header, rather than physical lines inside quoted values.
 
-The inquiry API sends only the typed question to Workers AI, not the CSV, node label or graph. Do not put confidential material in the question. A validated operation runs locally. Supported questions concern neighbors, direction, relationship types, two-hop distance and node attributes; general-purpose chat, arbitrary filters and uploaded models are out of scope. D1 holds a global counter of at most 40 inference attempts per UTC day. A model or budget failure does not affect local exploration.
+The Worker sends the typed question to OpenRouter, pinned to Anthropic's Claude Haiku 5.5; it does not attach the CSV, node label or graph. Do not put confidential material in the question. The response must attest to the expected model, Anthropic and BYOK before the operation can run locally. No alternate provider or subscription fallback is configured. Supported questions concern neighbors, direction, relationship types, two-hop distance and node attributes. D1 reserves at most 1,000 inference attempts per UTC day across the service. The lab's dedicated OpenRouter key also has a $50 monthly limit including BYOK. Exhausting either budget does not affect local exploration.
 
 ## Development
 
-Use Node 22.12+ or 24, npm and Wrangler 4. Run `npm ci`, `npm test`, and `npm run build`. Serve `dist/` from any static HTTP server to try the CSV explorer without AI. For an independent Worker, configure a different name and your own D1 ID in `wrangler.jsonc`, apply `schema.sql` to that database, then deploy with the AI binding enabled. No production NetView configuration is required.
+Use Node 22.12+ or 24, npm and Wrangler 4. Run `npm ci`, `npm test`, and `npm run build`. Serve `dist/` from any static HTTP server to try the CSV explorer without inference. For an independent Worker, configure your own name and D1 ID, apply `schema.sql` to a fresh database, and provision a dedicated `NETVIEW_OPENROUTER_KEY` Worker secret. In OpenRouter configure Anthropic BYOK with shared capacity disabled. Provider pinning alone does not select the payer. On an existing 40-attempt database, apply the cap migration before updating the Worker.
 
 The renderer derives from NetView's `ForceGraphCanvas.tsx` at commit `1320d14`. No database client, login flow, credential files or git history from that application are required or included.
 

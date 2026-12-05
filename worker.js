@@ -1,6 +1,7 @@
 const OPS = ['neighbors', 'incoming', 'outgoing', 'relations', 'twohop', 'attributes', 'unsupported'];
-const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-const DAILY_CAP = 40;
+const MODEL = 'anthropic/claude-haiku-5.5';
+const COMPLETIONS_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const DAILY_CAP = 1000;
 const MAX_BODY_BYTES = 4096;
 const MAX_QUESTION_LENGTH = 500;
 
@@ -103,9 +104,22 @@ function hasUnsupportedQualifier(question) {
 }
 
 function modelOp(result) {
-  // Only the documented Workers AI response is consumed, never embedded JSON or
-  // markdown fences that could hide a second instruction or an extra parameter.
-  const body = typeof result?.response === 'string' ? JSON.parse(result.response) : result?.response;
+  // Routing and billing attestations are mandatory; never accept platform
+  // credits, another provider/model, partial output, or a tool invocation.
+  const choice = result?.choices?.[0];
+  const message = choice?.message;
+  if (result?.error || result?.provider !== 'Anthropic' || result?.model !== MODEL ||
+      result?.usage?.is_byok !== true || typeof result?.id !== 'string' ||
+      !/^gen-[A-Za-z0-9_-]{1,196}$/.test(result.id) ||
+      !Array.isArray(result?.choices) || result.choices.length !== 1 ||
+      choice?.finish_reason !== 'stop' || message?.role !== 'assistant' ||
+      typeof message?.content !== 'string' || message.refusal != null ||
+      message.function_call != null || (message.tool_calls != null &&
+        (!Array.isArray(message.tool_calls) || message.tool_calls.length !== 0))) {
+    throw new Error('Invalid model response');
+  }
+  // Never extract embedded JSON or strip markdown fences.
+  const body = JSON.parse(message.content);
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
       Object.keys(body).length !== 1 || !Object.hasOwn(body, 'op') || !OPS.includes(body.op)) {
     throw new Error('Invalid model response');
@@ -125,7 +139,8 @@ async function ask(request, env) {
   const input = await readQuestion(request);
   if (input.error) return json({ error: input.error }, input.status);
   if (hasUnsupportedQualifier(input.question)) return json({ op: 'unsupported' });
-  if (typeof env.AI?.run !== 'function' || typeof env.DB?.prepare !== 'function') {
+  if (typeof env.NETVIEW_OPENROUTER_KEY !== 'string' || !env.NETVIEW_OPENROUTER_KEY.trim() ||
+      typeof env.DB?.prepare !== 'function') {
     return json({ error: 'ai_unavailable' }, 503);
   }
 
@@ -147,19 +162,42 @@ async function ask(request, env) {
 
   let result;
   try {
-    result = await env.AI.run(MODEL, {
-      messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: input.question }],
-      max_tokens: 48,
-      temperature: 0,
-      response_format: { type: 'json_schema', json_schema: {
-        type: 'object', properties: { op: { type: 'string', enum: OPS } }, required: ['op'], additionalProperties: false,
-      } },
+    result = await fetch(COMPLETIONS_URL, {
+      method: 'POST',
+      // workerd supports manual redirects. Non-2xx fails below; never forward the key.
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30000),
+      headers: {
+        Authorization: `Bearer ${env.NETVIEW_OPENROUTER_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: MODEL,
+        messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: input.question }],
+        max_tokens: 48,
+        usage: { include: true },
+        provider: {
+          only: ['Anthropic'], allow_fallbacks: false, data_collection: 'deny', require_parameters: true,
+        },
+        response_format: { type: 'json_schema', json_schema: {
+          name: 'network_operation', strict: true, schema: {
+            type: 'object', properties: { op: { type: 'string', enum: OPS } }, required: ['op'], additionalProperties: false,
+          },
+        } },
+      }),
     });
-  } catch {
-    return json({ error: 'ai_unavailable' }, 503);
+    if (!result.ok) return json({ error: 'ai_unavailable' }, 503, {
+      'X-Netview-Upstream-Status': String(result.status),
+    });
+  } catch (error) {
+    return json({ error: 'ai_unavailable' }, 503, {
+      'X-Netview-Upstream-Status': error?.name === 'TimeoutError' ? 'timeout' : 'connection',
+    });
   }
   try {
-    return json({ op: modelOp(result) });
+    const output = await result.json();
+    const op = modelOp(output);
+    return json({ op }, 200, { 'X-Netview-Generation': output.id });
   } catch {
     return json({ error: 'invalid_ai_response' }, 502);
   }

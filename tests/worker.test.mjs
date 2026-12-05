@@ -5,7 +5,18 @@ import test from 'node:test';
 import worker from '../worker.js';
 
 const schema = await readFile(new URL('../schema.sql', import.meta.url), 'utf8');
+const migration = await readFile(new URL('../migrations/0002_daily_cap_1000.sql', import.meta.url), 'utf8');
+// Independent fixture for existing D1 databases; never derive the old bound from the new schema.
+const legacySchema = `CREATE TABLE ai_daily_usage (
+  day TEXT PRIMARY KEY NOT NULL CHECK (
+    length(day) = 10 AND day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+  ),
+  reserved INTEGER NOT NULL CHECK (typeof(reserved) = 'integer' AND reserved BETWEEN 1 AND 40)
+) STRICT;`;
 const ORIGIN = 'https://example.invalid';
+const MODEL = 'anthropic/claude-haiku-5.5';
+const KEY = 'test-only-dedicated-key';
+const GENERATION = 'gen-offline-test';
 const supported = [
   ['Show neighbors', 'neighbors'],
   ['What are the neighbours of the selected node?', 'neighbors'],
@@ -54,27 +65,57 @@ function request(body = { question: 'Show neighbors' }, options = {}) {
   });
 }
 
-function setup(t, response = '{"op":"neighbors"}') {
+function completion(content = '{"op":"neighbors"}') {
+  return {
+    id: GENERATION, model: MODEL, provider: 'Anthropic', usage: { is_byok: true },
+    choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }],
+  };
+}
+
+function setup(t, response = '{"op":"neighbors"}', initialSchema = schema) {
   const db = new DatabaseSync(':memory:');
-  db.exec(schema);
+  db.exec(initialSchema);
   t.after(() => db.close());
   const calls = [];
   const statements = [];
+  const transport = { async respond(input) {
+    return Response.json(completion(typeof response === 'function' ? await response(input) : response));
+  } };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.ok(db.prepare('SELECT SUM(reserved) AS total FROM ai_daily_usage').get().total > calls.length,
+      'reservation must exist before each upstream call');
+    const input = JSON.parse(options.body);
+    calls.push({ url, options, input });
+    return transport.respond(input);
+  });
   const env = {
-    DB: { prepare(sql) {
-      statements.push(sql);
-      return { bind(...values) { return { async first() {
-        return db.prepare(sql).get(...values) ?? null;
-      } }; } };
-    } },
-    AI: { async run(model, input) {
-      assert.ok(db.prepare('SELECT SUM(reserved) AS total FROM ai_daily_usage').get().total > calls.length,
-        'reservation must exist before each AI call');
-      calls.push({ model, input });
-      return { response: typeof response === 'function' ? await response(input) : response };
-    } },
+    NETVIEW_OPENROUTER_KEY: KEY,
+    DB: {
+      prepare(sql) {
+        statements.push(sql);
+        return {
+          async run() { return db.prepare(sql).run(); },
+          bind(...values) { return { async first() {
+            return db.prepare(sql).get(...values) ?? null;
+          } }; },
+        };
+      },
+      async batch(batch) {
+        // Emulate D1's all-or-nothing batch contract, including transactional DDL.
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const results = [];
+          for (const statement of batch) results.push(await statement.run());
+          db.exec('COMMIT');
+          return results;
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
+        }
+      },
+    },
   };
-  return { db, env, calls, statements };
+  return { db, env, calls, statements, transport };
 }
 
 async function expectJson(response, status, body) {
@@ -82,6 +123,12 @@ async function expectJson(response, status, body) {
   assert.deepEqual(await response.json(), body);
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
+  if (status !== 200) assert.equal(response.headers.get('X-Netview-Generation'), null);
+}
+
+function migrationBatch(env) {
+  // This fixed migration has no semicolons inside SQL literals or comments.
+  return migration.split(';').filter(sql => sql.trim()).map(sql => env.DB.prepare(sql));
 }
 
 test('KO/EN paraphrases and both frontend samples reach the AI planner, returning only its enum op', async t => {
@@ -90,20 +137,41 @@ test('KO/EN paraphrases and both frontend samples reach the AI planner, returnin
     return JSON.stringify({ op: supported.find(([text]) => text === question)[1] });
   });
   for (const [question, op] of supported) {
-    await expectJson(await worker.fetch(request({ question }), env), 200, { op });
+    const response = await worker.fetch(request({ question }), env);
+    assert.equal(response.headers.get('X-Netview-Generation'), GENERATION);
+    await expectJson(response, 200, { op });
   }
   assert.equal(calls.length, supported.length);
   assert.equal(statements.length, supported.length);
   assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, supported.length);
-  for (const { model, input } of calls) {
-    assert.equal(model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
-    assert.deepEqual(Object.keys(input).sort(), ['max_tokens', 'messages', 'response_format', 'temperature']);
+  for (const { url, options, input } of calls) {
+    assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.redirect, 'manual');
+    assert.ok(options.signal instanceof AbortSignal);
+    assert.deepEqual(options.headers, { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' });
+    assert.equal(input.model, MODEL);
+    assert.deepEqual(Object.keys(input).sort(),
+      ['max_tokens', 'messages', 'model', 'provider', 'response_format', 'usage']);
+    assert.equal(input.max_tokens, 48);
+    assert.equal(Object.hasOwn(input, 'temperature'), false);
+    assert.deepEqual(input.provider, {
+      only: ['Anthropic'], allow_fallbacks: false, data_collection: 'deny', require_parameters: true,
+    });
+    assert.deepEqual(input.usage, { include: true });
+    assert.equal(Object.hasOwn(input, 'tool_choice'), false);
+    assert.equal(Object.hasOwn(input, 'tools'), false);
+    assert.equal(input.reasoning, undefined);
     assert.equal(input.messages.length, 2);
     assert.equal(input.messages[0].role, 'system');
     assert.equal(input.messages[1].role, 'user');
     assert.ok(supported.some(([question]) => question === input.messages[1].content));
     assert.equal(input.response_format.type, 'json_schema');
-    assert.deepEqual(input.response_format.json_schema.properties.op.enum,
+    assert.equal(input.response_format.json_schema.name, 'network_operation');
+    assert.equal(input.response_format.json_schema.strict, true);
+    assert.deepEqual(input.response_format.json_schema.schema.required, ['op']);
+    assert.equal(input.response_format.json_schema.schema.additionalProperties, false);
+    assert.deepEqual(input.response_format.json_schema.schema.properties.op.enum,
       ['neighbors', 'incoming', 'outgoing', 'relations', 'twohop', 'attributes', 'unsupported']);
   }
 });
@@ -116,7 +184,11 @@ test('explicit unsupported qualifiers are rejected even if AI would drop the con
     'Show neighbors except Bob', 'Compare incoming and outgoing', 'Shortest path',
     '3-hop neighbors', 'Average degree',
     '이웃 중 기업만', '2020년 이후 이웃', '선택한 노드의 속성 중 연도만',
-  ]) await expectJson(await worker.fetch(request({ question }), env), 200, { op: 'unsupported' });
+  ]) {
+    const response = await worker.fetch(request({ question }), env);
+    assert.equal(response.headers.get('X-Netview-Generation'), null);
+    await expectJson(response, 200, { op: 'unsupported' });
+  }
   assert.equal(calls.length, 0);
   assert.equal(statements.length, 0);
 });
@@ -187,22 +259,24 @@ test('streamed body limit counts actual UTF-8 bytes, including without or with a
   assert.equal(statements.length, 0);
 });
 
-test('one atomic SQL reservation caps simultaneous requests globally at 40', async t => {
+test('one atomic SQL reservation caps simultaneous requests globally at exactly 1000', async t => {
   const { env, calls, statements, db } = setup(t);
-  const responses = await Promise.all(Array.from({ length: 64 }, (_, index) => {
+  const responses = await Promise.all(Array.from({ length: 1024 }, (_, index) => {
     const headers = { 'X-Forwarded-For': `192.0.2.${index}`, Cookie: `session=${index}` };
     return worker.fetch(request(undefined, { headers }), env);
   }));
-  assert.equal(responses.filter(response => response.status === 200).length, 40);
+  assert.equal(responses.filter(response => response.status === 200).length, 1000);
   assert.equal(responses.filter(response => response.status === 429).length, 24);
   for (const response of responses.filter(response => response.status === 429)) {
     const retry = Number(response.headers.get('Retry-After'));
     assert.ok(retry >= 1 && retry <= 86400);
     await expectJson(response, 429, { error: 'daily_limit_reached' });
   }
-  assert.equal(calls.length, 40);
-  assert.equal(statements.length, 64);
-  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, 40);
+  assert.equal(calls.length, 1000);
+  assert.equal(statements.length, 1024);
+  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, 1000);
+  await expectJson(await worker.fetch(request(), env), 429, { error: 'daily_limit_reached' });
+  assert.equal(calls.length, 1000);
   for (const sql of statements) {
     assert.match(sql, /^INSERT INTO/u);
     assert.match(sql, /ON CONFLICT\(day\) DO UPDATE/u);
@@ -215,27 +289,29 @@ test('one atomic SQL reservation caps simultaneous requests globally at 40', asy
 test('quota day is UTC and rolls over at UTC midnight', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-05T23:59:59Z') });
   const { env, db } = setup(t);
-  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-05', 40);
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-05', 1000);
   const blocked = await worker.fetch(request(), env);
   assert.equal(blocked.headers.get('Retry-After'), '1');
   await expectJson(blocked, 429, { error: 'daily_limit_reached' });
   t.mock.timers.tick(1000);
   await expectJson(await worker.fetch(request(), env), 200, { op: 'neighbors' });
   assert.deepEqual(db.prepare('SELECT * FROM ai_daily_usage ORDER BY day').all().map(row => ({ ...row })), [
-    { day: '2026-12-05', reserved: 40 }, { day: '2026-12-06', reserved: 1 },
+    { day: '2026-12-05', reserved: 1000 }, { day: '2026-12-06', reserved: 1 },
   ]);
 });
 
-test('missing bindings and D1 failures fail closed before invoking AI', async t => {
+test('missing dedicated key or D1 and D1 failures fail closed before fetch', async t => {
   const { env, calls, statements, db } = setup(t);
-  for (const incomplete of [{}, { DB: env.DB }, { AI: env.AI }]) {
+  for (const incomplete of [{}, { DB: env.DB }, { NETVIEW_OPENROUTER_KEY: KEY },
+    ...[null, '', '  ', 42].map(key => ({ ...env, NETVIEW_OPENROUTER_KEY: key })),
+    { DB: env.DB, OPENROUTER_API_KEY: 'wrong-key', AI: { run() { assert.fail('legacy fallback'); } } }]) {
     await expectJson(await worker.fetch(request(), incomplete), 503, { error: 'ai_unavailable' });
   }
   assert.equal(statements.length, 0);
   for (const broken of [
     { prepare() { throw new Error('private database details'); } },
     { prepare() { return { bind() { return { first() { throw new Error('offline'); } }; } }; } },
-    ...[undefined, {}, { reserved: 0 }, { reserved: 41 }, { reserved: '1' }].map(value => ({
+    ...[undefined, {}, { reserved: 0 }, { reserved: 1001 }, { reserved: '1' }].map(value => ({
       prepare() { return { bind() { return { async first() { return value; } }; } }; },
     })),
   ]) await expectJson(await worker.fetch(request(), { ...env, DB: broken }), 503, { error: 'budget_unavailable' });
@@ -244,38 +320,128 @@ test('missing bindings and D1 failures fail closed before invoking AI', async t 
 });
 
 test('upstream failures and malformed responses keep reservations and never expose output', async t => {
-  const { env, db } = setup(t);
-  env.AI.run = async () => { throw new Error('secret upstream content'); };
-  await expectJson(await worker.fetch(request(), env), 503, { error: 'ai_unavailable' });
-  const invalid = [undefined, {}, { response: 'not JSON' }, { response: '```json\n{"op":"neighbors"}\n```' },
-    { response: '{"op":"neighbors","filter":"secret"}' }, { response: '{"op":"sql"}' },
-    { response: '[]' }, { response: 'null' }, { response: '{"op":7}' },
-    { response: { op: 'neighbors', question: 'private' } }];
-  for (const output of invalid) {
-    env.AI.run = async () => output;
+  const { env, db, calls, transport } = setup(t);
+  const logs = ['log', 'warn', 'error', 'info', 'debug'].map(name => t.mock.method(console, name, () => {}));
+  env.AI = { run() { assert.fail('must not fall back to Workers AI'); } };
+  const failures = [
+    () => { throw new Error(`secret upstream content ${KEY}`); },
+    () => { throw new DOMException('private question', 'TimeoutError'); },
+    ...[301, 400, 401, 403, 429, 500, 503].map(status => () => new Response(`private question ${KEY}`, {
+      status, headers: { Location: 'https://example.invalid/leak' },
+    })),
+  ];
+  for (const respond of failures) {
+    transport.respond = respond;
+    await expectJson(await worker.fetch(request(), env), 503, { error: 'ai_unavailable' });
+  }
+  const invalid = [null, {}, 'not JSON', '```json\n{"op":"neighbors"}\n```',
+    '{"op":"neighbors","filter":"secret"}', '{"op":"sql"}',
+    '[]', 'null', '{"op":7}', '{"other":"neighbors"}',
+    'prefix {"op":"neighbors"}', '{"op":"neighbors"} trailing',
+    '{"op":"neighbors"}{"op":"attributes"}', { op: 'neighbors' }];
+  for (const content of invalid) {
+    transport.respond = () => Response.json(completion(content));
     await expectJson(await worker.fetch(request(), env), 502, { error: 'invalid_ai_response' });
   }
-  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, invalid.length + 1);
+  for (const body of ['not JSON', '{', 'null', '[]']) {
+    transport.respond = () => new Response(body);
+    await expectJson(await worker.fetch(request(), env), 502, { error: 'invalid_ai_response' });
+  }
+  const attempts = failures.length + invalid.length + 4;
+  assert.equal(calls.length, attempts, 'one fetch per attempt, without retries or fallback');
+  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, attempts);
   assert.deepEqual(db.prepare('PRAGMA table_info(ai_daily_usage)').all().map(row => row.name), ['day', 'reserved']);
+  for (const log of logs) assert.equal(log.mock.callCount(), 0);
+});
+
+test('routing, BYOK, generation and completion attestations must all be present and valid', async t => {
+  const { env, calls, db, transport } = setup(t);
+  const invalid = [
+    ...['provider', 'model', 'usage', 'id', 'choices'].map(key => output => { delete output[key]; }),
+    ...[false, null, 1, 'true', undefined].map(value => output => { output.usage.is_byok = value; }),
+    output => { output.usage = null; },
+    output => { output.provider = 'Other'; },
+    output => { output.provider = 'anthropic'; },
+    output => { output.model = 'anthropic/another-model'; },
+    output => { output.error = { message: 'private upstream content' }; },
+    ...['', 'gen-unsafe\r\nInjected: yes', 'gen-' + 'x'.repeat(197), 123].map(value => output => { output.id = value; }),
+    output => { output.choices = []; },
+    output => { output.choices.push(output.choices[0]); },
+    output => { output.choices = { 0: output.choices[0], length: 1 }; },
+    output => { delete output.choices[0].finish_reason; },
+    ...['length', 'tool_calls', 'content_filter', null].map(value => output => { output.choices[0].finish_reason = value; }),
+    output => { delete output.choices[0].message; },
+    output => { delete output.choices[0].message.content; },
+    output => { delete output.choices[0].message.role; },
+    output => { output.choices[0].message.role = 'tool'; },
+    output => { output.choices[0].message.refusal = 'private refusal'; },
+    output => { output.choices[0].message.function_call = { name: 'execute' }; },
+    output => { output.choices[0].message.tool_calls = [{ function: { name: 'execute' } }]; },
+    output => { output.choices[0].message.tool_calls = {}; },
+  ];
+  for (const mutate of invalid) {
+    const output = completion();
+    mutate(output);
+    transport.respond = () => Response.json(output);
+    await expectJson(await worker.fetch(request(), env), 502, { error: 'invalid_ai_response' });
+  }
+  assert.equal(calls.length, invalid.length, 'invalid attestations must not trigger a fallback');
+  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, invalid.length);
+});
+
+test('only the question leaves the Worker; client credentials and graph context never reach transport', async t => {
+  const { env, calls, db, transport } = setup(t);
+  const logs = ['log', 'warn', 'error', 'info', 'debug'].map(name => t.mock.method(console, name, () => {}));
+  const question = 'A private question about the selected item';
+  transport.respond = () => {
+    const output = completion('  { "op" : "neighbors" }\n');
+    output.choices[0].message.tool_calls = [];
+    output.choices[0].message.refusal = null;
+    return Response.json(output);
+  };
+  const response = await worker.fetch(request({ question }, { headers: {
+    Authorization: 'Bearer client-private-token', Cookie: 'graph=private-csv',
+    'X-Node-Label': 'private-node', 'X-Forwarded-For': '192.0.2.1',
+  } }), env);
+  assert.equal(response.headers.get('X-Netview-Generation'), GENERATION);
+  await expectJson(response, 200, { op: 'neighbors' });
+  assert.equal(calls.length, 1);
+  const { options, input } = calls[0];
+  assert.deepEqual(input.messages[1], { role: 'user', content: question });
+  assert.deepEqual(Object.keys(options.headers).sort(), ['Authorization', 'Content-Type']);
+  assert.equal(options.headers.Authorization, `Bearer ${KEY}`);
+  assert.doesNotMatch(options.body, /client-private-token|private-csv|private-node|192\.0\.2\.1|test-only-dedicated-key/);
+  assert.deepEqual(Object.keys(db.prepare('SELECT * FROM ai_daily_usage').get()), ['day', 'reserved']);
+  for (const log of logs) assert.equal(log.mock.callCount(), 0);
+});
+
+test('new release config has no Workers AI binding or embedded OpenRouter key', async () => {
+  const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.equal(config.main, 'worker.js');
+  assert.equal(Object.hasOwn(config, 'ai'), false);
+  assert.doesNotMatch(JSON.stringify(config), /OPENROUTER|test-only-dedicated-key/);
+  assert.equal(config.d1_databases[0].binding, 'DB');
 });
 
 test('the planner owns semantic mapping, including refusal, without a local intent whitelist', async t => {
-  const { env } = setup(t);
+  const { env, transport } = setup(t);
   for (const op of ['unsupported', 'outgoing', 'attributes']) {
-    env.AI.run = async () => ({ response: { op } });
+    transport.respond = () => Response.json(completion(JSON.stringify({ op })));
     await expectJson(await worker.fetch(request({ question: 'An entirely new expression for my current exploration' }), env), 200, { op });
   }
-  env.AI.run = async () => ({ response: { op: 'neighbors' } });
+  transport.respond = () => Response.json(completion());
   await expectJson(await worker.fetch(request({ question: '  SHOW   NEIGHBORS?  ' }, {
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Sec-Fetch-Site': 'same-origin' },
   }), env), 200, { op: 'neighbors' });
 });
 
-test('static routes never touch D1 or AI, and unknown API routes never fall through to assets', async () => {
+test('static routes never touch D1 or inference, and unknown API routes never fall through to assets', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('static routes must not fetch upstream'));
   let assets = 0;
   const env = {
     get DB() { throw new Error('static routes must not read D1'); },
     get AI() { throw new Error('static routes must not read AI'); },
+    get NETVIEW_OPENROUTER_KEY() { throw new Error('static routes must not read the key'); },
     ASSETS: { async fetch(request) { assets++; return new Response(new URL(request.url).pathname); } },
   };
   for (const path of ['/', '/index.html', '/samples/demo.json', '/health']) {
@@ -293,10 +459,78 @@ test('static routes never touch D1 or AI, and unknown API routes never fall thro
 test('schema is idempotent and enforces the reservation counter bounds', t => {
   const { db } = setup(t);
   db.exec(schema);
-  for (const value of [-1, 0, 41, 1.5, null]) {
+  for (const value of [-1, 0, 1001, 1.5, null]) {
     assert.throws(() => db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-05', value));
   }
   assert.throws(() => db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('bad day', 1));
   db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-05', 1);
   assert.throws(() => db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-05', 1));
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-06', 1000);
+});
+
+test('legacy D1 batch migration preserves every count and allows only the remainder up to 1000', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-06T12:00:00Z') });
+  const { env, db, calls } = setup(t, undefined, legacySchema);
+  const seeded = [
+    { day: '2026-12-03', reserved: 1 }, { day: '2026-12-04', reserved: 17 },
+    { day: '2026-12-05', reserved: 40 }, { day: '2026-12-06', reserved: 40 },
+  ];
+  for (const row of seeded) db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run(row.day, row.reserved);
+  assert.throws(() => db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-07', 41));
+  const batch = migrationBatch(env);
+  assert.equal(batch.length, 4);
+  assert.doesNotMatch(migration, /^\s*(?:BEGIN|COMMIT|ROLLBACK)\b/im);
+  await env.DB.batch(batch);
+  const rows = () => db.prepare('SELECT * FROM ai_daily_usage ORDER BY day').all().map(row => ({ ...row }));
+  assert.deepEqual(rows(), seeded, 'migration must not reset or drop historical reservations');
+  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM sqlite_schema WHERE name = 'ai_daily_usage_1000'").get().total, 0);
+  const responses = await Promise.all(Array.from({ length: 984 }, () => worker.fetch(request(), env)));
+  assert.equal(responses.filter(response => response.status === 200).length, 960);
+  assert.equal(responses.filter(response => response.status === 429).length, 24);
+  for (const response of responses) {
+    if (response.status === 200) {
+      assert.equal(response.headers.get('X-Netview-Generation'), GENERATION);
+      await expectJson(response, 200, { op: 'neighbors' });
+    } else {
+      assert.equal(response.headers.get('Retry-After'), '43200');
+      await expectJson(response, 429, { error: 'daily_limit_reached' });
+    }
+  }
+  assert.equal(calls.length, 960, 'the original 40 attempts must still count toward the new cap');
+  assert.deepEqual(rows(), [...seeded.slice(0, -1), { day: '2026-12-06', reserved: 1000 }]);
+  await expectJson(await worker.fetch(request(), env), 429, { error: 'daily_limit_reached' });
+  assert.equal(calls.length, 960);
+  for (const value of [0, 1001, 1.5, null]) {
+    assert.throws(() => db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-07', value));
+  }
+  assert.throws(() => db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('bad day', 1));
+});
+
+test('a failed migration batch rolls back table replacement and preserves the old schema and counts', async t => {
+  const { env, db, calls } = setup(t, undefined, legacySchema);
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-05', 17);
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-06', 40);
+  const before = db.prepare('SELECT * FROM ai_daily_usage ORDER BY day').all();
+  const originalSchema = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'ai_daily_usage'").get().sql;
+  await assert.rejects(env.DB.batch([
+    ...migrationBatch(env),
+    env.DB.prepare("INSERT INTO ai_daily_usage (day, reserved) VALUES ('2026-12-07', 1001)"),
+  ]), /CHECK constraint failed/);
+  assert.deepEqual(db.prepare('SELECT * FROM ai_daily_usage ORDER BY day').all(), before);
+  assert.equal(db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'ai_daily_usage'").get().sql, originalSchema);
+  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM sqlite_schema WHERE name = 'ai_daily_usage_1000'").get().total, 0);
+  assert.throws(() => db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-07', 41));
+  assert.equal(calls.length, 0);
+  await env.DB.batch(migrationBatch(env));
+  assert.deepEqual(db.prepare('SELECT * FROM ai_daily_usage ORDER BY day').all(), before);
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-07', 1000);
+});
+
+test('old D1 schema without migration fails closed at 40 instead of resetting the counter or invoking upstream', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-06T12:00:00Z') });
+  const { env, db, calls } = setup(t, undefined, legacySchema);
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-06', 40);
+  await expectJson(await worker.fetch(request(), env), 503, { error: 'budget_unavailable' });
+  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, 40);
+  assert.equal(calls.length, 0);
 });

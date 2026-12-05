@@ -110,6 +110,9 @@ with sync_playwright() as p:
         page.get_by_role("button",name="질문 보내기").click()
       print("live planner:",resp.value.status,resp.value.json())
       assert resp.value.json()=={"op":"outgoing"}
+      generation=resp.value.headers.get("x-netview-generation","")
+      assert generation.startswith("gen-"), "missing upstream generation receipt"
+      print("generation:",generation)
       expect(page.locator('article h4')).to_contain_text("이웃 1개 / 엣지 2개")
       expect(page.locator('article')).to_contain_text("#3")
       page.locator('article summary').click()
