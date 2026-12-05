@@ -1,0 +1,60 @@
+import {MAX_SESSION_BYTES, parseSession, stringifySession} from '../src/session.js';
+
+const ROOT = '/api/cloud';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export async function cloudRequest(path, options = {}) {
+  const result = await fetch(`${ROOT}${path}`, {...options, credentials: 'same-origin', cache: 'no-store',
+    redirect: 'error', signal: AbortSignal.timeout(30000),
+    headers: {'Content-Type': 'application/json', ...options.headers}});
+  if (!result.ok) {
+    const error = new Error('Cloud request failed.');
+    error.status = result.status;
+    throw error;
+  }
+  return result;
+}
+
+export async function saveCloud(name, {graph, view}) {
+  // The shared session contract strips/rejects renderer state before upload.
+  const snapshot = JSON.parse(stringifySession(graph, view));
+  return (await cloudRequest('/projects', {method: 'POST', body: JSON.stringify({name, snapshot})})).json();
+}
+
+export async function loadCloud(id) {
+  if (!UUID.test(id)) throw new Error('Invalid project.');
+  const result = await cloudRequest(`/projects/${id}`);
+  if (result.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
+      (result.headers.has('Content-Length') && Number(result.headers.get('Content-Length')) > MAX_SESSION_BYTES)) {
+    await result.body?.cancel();
+    throw new Error('Invalid snapshot.');
+  }
+  if (!result.body) throw new Error('Empty snapshot.');
+  const reader = result.body.getReader(), chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_SESSION_BYTES) { await reader.cancel(); throw new Error('Snapshot too large.'); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const source = new TextDecoder('utf-8', {fatal: true}).decode(await new Blob(chunks).arrayBuffer());
+  // Downloads are untrusted even when saved by this user; never bypass this.
+  return parseSession(source);
+}
+
+export async function deleteCloud(id) {
+  if (!UUID.test(id)) throw new Error('Invalid project.');
+  return cloudRequest(`/projects/${id}`, {method: 'DELETE'});
+}
+
+export function authorizationUrl(value) {
+  const url = new URL(value);
+  if (url.origin !== 'https://github.com' || url.pathname !== '/login/oauth/authorize' || url.username || url.password || url.hash) {
+    throw new Error('Invalid authorization destination.');
+  }
+  return url.href;
+}

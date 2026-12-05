@@ -2,6 +2,8 @@ import orbit from './sample.js';
 import lesmis from './datasets/lesmis.js';
 import karate from './datasets/karate.js';
 import davis from './datasets/davis.js';
+import { supply, citations } from './datasets/synthetic.js';
+import model from './datasets/model-example.js';
 
 function graph(data, name, type, relation) {
   return {
@@ -35,6 +37,21 @@ export const catalog = [
   {
     key: 'orbit', graph: orbit,
     source: 'Built-in fictional Orbit Sessions example', url: './src/sample.js',
+  },
+  {
+    key: 'supply', graph: supply,
+    source: 'Synthetic teaching fixture; fictional firms and supply links, not research observations',
+    url: './dataset-notices.txt',
+  },
+  {
+    key: 'citations', graph: citations,
+    source: 'Synthetic teaching fixture; fictional papers and citations, not bibliographic records',
+    url: './dataset-notices.txt',
+  },
+  {
+    key: 'model', graph: model,
+    source: 'Synthetic CPU-trained GCN example; training edges only, held-out evaluation separate; not a grant result',
+    url: './dataset-notices.txt',
   },
 ];
 

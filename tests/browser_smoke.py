@@ -96,7 +96,7 @@ with sync_playwright() as p:
     dialog.locator('button[type="submit"]').click()
     focus = page.get_by_test_id("focus")
     expect(focus).to_have_text("Alpha secret")
-    page.locator(".peers").get_by_role("button", name="Beta secret").click()
+    page.locator(".peers").get_by_role("button", name="Beta secret", exact=True).click()
     expect(focus).to_have_text("Beta secret")
     page.get_by_role("button",name="이전 노드").click()
     expect(focus).to_have_text("Alpha secret")

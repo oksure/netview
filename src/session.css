@@ -1,0 +1,21 @@
+.sessionMenu{position:relative;flex:0 0 auto;letter-spacing:0}
+.sessionMenu .sessionTrigger{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;border:1px solid #c4d2cc;border-radius:4px;padding:6px 9px;background:#fff;color:#28483c;font-size:12px}
+.sessionMenu .sessionPanel{position:absolute;inset:calc(100% + 8px) 0 auto auto;z-index:50;width:284px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 80px);overflow:auto;background:#fff;border:1px solid #bdccc5;border-radius:6px;box-shadow:0 6px 24px #183b2926;padding:10px;color:#263f34;text-align:left}
+.sessionMenu .sessionHeading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 0 6px;font-size:13px}
+.sessionMenu .sessionHeading button{display:grid;place-items:center;width:34px;height:34px;padding:0;flex-shrink:0}
+.sessionMenu .sessionCommands{display:flex;flex-direction:column;gap:2px}
+.sessionMenu .sessionCommands button{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:8px;border:0;border-radius:3px;background:none;color:inherit;text-align:left;font-size:13px;white-space:normal;overflow-wrap:anywhere}
+.sessionMenu .sessionCommands button svg{flex:0 0 16px}
+.sessionMenu button:hover:not(:disabled){background:#edf4ef}
+.sessionMenu button:focus-visible{outline:2px solid #286f59;outline-offset:2px}
+.sessionMenu button:disabled{opacity:.5;cursor:wait}
+.sessionMenu .sessionSectionTitle{margin-top:8px;padding:10px 8px 5px;border-top:1px solid #dce5df;font-size:11px;color:#61736a}
+.sessionMenu .sessionStatus{font-size:12px;line-height:1.5;overflow-wrap:anywhere;padding:6px 8px 0}
+.sessionMenu .sessionStatus:empty{display:none}
+.sessionMenu .sessionStatus[role=alert]{color:#9b3535}
+.sessionMenu .sessionRecipe{margin:8px 0 0;padding:10px 8px 4px;border-top:1px solid #dce5df}
+.sessionMenu .sessionRecipe summary{font-size:12px;color:#355c47;min-height:28px;overflow-wrap:anywhere}
+.sessionMenu .sessionRecipe p{font-size:12px;line-height:1.5;margin:6px 0;color:#675244;overflow-wrap:anywhere}
+.sessionMenu .sessionConsent{display:flex;align-items:flex-start;gap:7px;font-size:12px;line-height:1.5;padding:7px 0;cursor:pointer}
+.sessionMenu .sessionConsent input{flex:0 0 16px;width:16px;height:16px;margin:1px 0 0;accent-color:#286f59}
+@media(max-width:780px){.sessionMenu .sessionTrigger{min-height:38px}.sessionMenu .sessionPanel{position:fixed;inset:58px 12px auto auto}.sessionMenu .sessionCommands button{min-height:44px}}

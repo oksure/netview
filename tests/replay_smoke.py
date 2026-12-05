@@ -1,0 +1,85 @@
+"""Exercise file replay across browser contexts. --ai uses one live inference."""
+import argparse
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from playwright.sync_api import expect, sync_playwright
+
+parser = argparse.ArgumentParser()
+parser.add_argument('url')
+parser.add_argument('--ai', action='store_true')
+args = parser.parse_args()
+base = args.url.rstrip('/')
+with sync_playwright() as pw, TemporaryDirectory() as tmp:
+  browser = pw.chromium.launch(executable_path='/usr/bin/microsoft-edge', headless=True)
+  page = browser.new_page(viewport={'width':1440, 'height':900})
+  failures, posts = [], []
+  page.on('pageerror', lambda e: failures.append(str(e)))
+  page.on('request', lambda r: posts.append((r.url,r.post_data)) if r.method=='POST' else None)
+  page.goto(base+'/#sample=citations&node=p17&scope=ego', wait_until='networkidle')
+  focus = page.get_by_test_id('focus')
+  expect(focus).to_have_text('Flow foundations')
+  page.get_by_role('button',name='이웃 펼치기: A graph methods survey').click()
+  expect(focus).to_have_text('Flow foundations')
+  expect(page.get_by_role('button',name='이웃 펼치기: A graph methods survey')).to_have_attribute('aria-pressed','true')
+  page.get_by_role('button',name='선택 노드 핀 전환').click()
+  expect(page.get_by_role('button',name='모든 핀 해제')).to_have_text('1')
+  if args.ai:
+    page.get_by_role('textbox',name='AI 질문').fill('이 논문을 인용한 논문 중 2020년 이후 것은?')
+    with page.expect_response(lambda r:r.url.endswith('/api/ask'),timeout=45000) as result:
+      page.get_by_role('button',name='질문 보내기').click()
+    actual=result.value.json()
+    print('production year-filter plan:', actual)
+    assert result.value.headers.get('x-netview-generation','').startswith('gen-')
+    assert actual=={'op':'incoming','yearFilter':{'target':'peer','operator':'gte','year':2020}}
+    expect(page.locator('article')).to_contain_text('Mapping supplier ties')
+    expect(page.locator('article')).to_contain_text('#4')
+  page.get_by_role('checkbox',name='AI 허용').uncheck()
+  assert len(posts)==int(args.ai), posts
+  page.get_by_role('button',name='세션 및 내보내기').click()
+  page.get_by_role('button',name='현재 세션 저장').click()
+  expect(page.locator('.sessionStatus')).to_contain_text('저장했습니다')
+  def download(label,name):
+    with page.expect_download(timeout=8000) as event:
+      page.get_by_role('button',name=label,exact=True).click()
+    path=Path(tmp,name)
+    event.value.save_as(path)
+    return path
+  replay=download('리플레이 JSON','saved.json')
+  saved=json.loads(replay.read_text())
+  assert saved['view']['path'][-1]=='p17'
+  assert 'p19' in saved['view']['expanded'] and saved['sourceKey']=='citations'
+  assert saved['view']['aiAllowed'] is False and saved['view']['layout']['camera']['k']>0
+  assert any(n['id']=='p17' and n['pinned'] for n in saved['view']['layout']['nodes'])
+  assert download('현재 화면 PNG','graph.png').read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'
+  assert 'p17' in download('엣지 CSV','edges.csv').read_text()
+  page.reload(wait_until='networkidle')
+  page.get_by_role('button',name='세션 및 내보내기').click()
+  page.get_by_role('button',name='저장된 세션 열기').click()
+  expect(page.get_by_role('button',name='모든 핀 해제')).to_have_text('1')
+  phone=browser.new_page(viewport={'width':390,'height':844})
+  phone.on('pageerror', lambda e: failures.append(str(e)))
+  phone.on('request',lambda r: posts.append((r.url,r.post_data)) if r.method=='POST' else None)
+  phone.goto(base,wait_until='networkidle')
+  phone.get_by_role('button',name='세션 및 내보내기').click()
+  phone.get_by_label('리플레이 JSON 파일').set_input_files(replay)
+  expect(phone.get_by_test_id('focus')).to_have_text('Flow foundations')
+  expect(phone.get_by_role('button',name='모든 핀 해제')).to_have_text('1')
+  expect(phone.get_by_role('checkbox',name='AI 허용')).not_to_be_checked()
+  if args.ai:
+    phone.get_by_role('button',name='AI 없이 다시 계산').click()
+    expect(phone.locator('article')).to_contain_text('Mapping supplier ties')
+  phone.get_by_role('combobox',name='데이터셋 선택').select_option('supply')
+  phone.get_by_role('button',name='두 기업 비교').click()
+  phone.get_by_role('button',name='≤ 2 hops').click()
+  expect(phone.locator('.compare-view')).to_contain_text('Forge Metals')
+  assert phone.evaluate('document.documentElement.scrollWidth <= innerWidth')
+  phone.get_by_role('combobox',name='데이터셋 선택').select_option('model')
+  phone.get_by_role('button',name='모델 비교').click()
+  expect(phone.get_by_role('heading',name='GCN link prediction',exact=True)).to_be_visible()
+  expect(phone.locator('.model-status')).to_contain_text('candidate pairs')
+  expect(phone.locator('.model-predictions tbody tr').first).to_be_visible()
+  assert phone.evaluate('document.documentElement.scrollWidth <= innerWidth')
+  assert len(posts)==int(args.ai) and not failures, (posts,failures)
+  print('sample link, expansion, session, PNG/CSV, independent mobile replay and comparison PASS')
+  browser.close()

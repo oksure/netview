@@ -9,20 +9,21 @@ import davis from '../src/datasets/davis.js';
 import { indexGraph, inquire } from '../src/inquiry.js';
 
 const snapshots = { lesmis, karate, davis };
-const counts = { lesmis: [77, 254], karate: [34, 78], davis: [32, 89], orbit: [16, 22] };
+const counts = { lesmis: [77, 254], karate: [34, 78], davis: [32, 89], orbit: [16, 22], supply: [13, 14], citations: [9, 14], model: [36, 83] };
+const synthetic = new Set(['supply', 'citations']);
 const byKey = key => catalog.find(entry => entry.key === key).graph;
 const edgeBetween = (graph, a, b) => graph.edges.find(edge =>
   (edge.source === a && edge.target === b) || (edge.source === b && edge.target === a));
 
 test('catalog has stable unique keys, provenance and Les Miserables as the default', () => {
-  assert.deepEqual(catalog.map(entry => entry.key), ['lesmis', 'karate', 'davis', 'orbit']);
+  assert.deepEqual(catalog.map(entry => entry.key), ['lesmis', 'karate', 'davis', 'orbit', 'supply', 'citations', 'model']);
   assert.equal(defaultGraph, byKey('lesmis'));
   for (const entry of catalog) {
     assert.deepEqual(Object.keys(entry).sort(), ['graph', 'key', 'source', 'url']);
     assert.ok(entry.source.length > 0);
     const url = new URL(entry.url, 'https://example.invalid/');
     assert.equal(url.protocol, 'https:');
-    if (entry.key !== 'orbit') {
+    if (entry.key in snapshots) {
       assert.match(entry.source, /^NetworkX 3\.5:/);
       assert.match(entry.url, /^https:\/\/github\.com\/networkx\/networkx\/blob\/networkx-3\.5\/networkx\/generators\/social\.py#L\d+-L\d+$/);
     }
@@ -45,7 +46,7 @@ for (const { key, graph } of catalog) {
     assert.deepEqual(Object.keys(graph).sort(), ['directed', 'edges', 'name', 'nodes']);
     assert.equal(typeof graph.name, 'string');
     assert.ok(graph.name.length > 0);
-    assert.equal(graph.directed, key === 'orbit');
+    assert.equal(graph.directed, key === 'orbit' || synthetic.has(key));
     assert.deepEqual([graph.nodes.length, graph.edges.length], counts[key]);
     const ids = new Set(graph.nodes.map(node => node.id));
     assert.equal(ids.size, graph.nodes.length);
@@ -62,7 +63,8 @@ for (const { key, graph } of catalog) {
     for (const [index, edge] of graph.edges.entries()) {
       const weighted = key === 'lesmis' || key === 'karate';
       assert.deepEqual(Object.keys(edge).sort(), weighted
-        ? ['relation', 'row', 'source', 'target', 'weight'] : ['relation', 'row', 'source', 'target']);
+        ? ['relation', 'row', 'source', 'target', 'weight'] : synthetic.has(key) || key === 'model'
+          ? ['attrs', 'relation', 'row', 'source', 'target'] : ['relation', 'row', 'source', 'target']);
       assert.ok(ids.has(edge.source));
       assert.ok(ids.has(edge.target));
       assert.notEqual(edge.source, edge.target);
@@ -162,4 +164,44 @@ test('Orbit is the unchanged existing fictional sample, not a converted classic 
   assert.equal(orbit.name, 'Orbit Sessions');
   assert.equal(catalog.find(entry => entry.key === 'orbit').url, './src/sample.js');
   assert.match(catalog.find(entry => entry.key === 'orbit').source, /fictional/);
+});
+
+test('synthetic examples disclose provenance on every node, link and catalog entry', () => {
+  for (const key of synthetic) {
+    const entry = catalog.find(entry => entry.key === key);
+    assert.match(entry.source, /^Synthetic teaching fixture;/);
+    assert.equal(entry.url, './dataset-notices.txt');
+    assert.ok(entry.graph.nodes.every(node => node.attrs.synthetic === true));
+    const records = new Set();
+    for (const edge of entry.graph.edges) {
+      assert.equal(edge.attrs.synthetic, true);
+      assert.match(edge.attrs.source, /^synthetic-(supply|citations)-v1$/);
+      assert.match(edge.attrs.source_record, /^[SC]\d+$/);
+      records.add(edge.attrs.source_record);
+    }
+    assert.equal(records.size, entry.graph.edges.length);
+  }
+});
+
+test('supply arrows run supplier to customer and include indirect common dependence', () => {
+  const graph = byKey('supply');
+  assert.deepEqual(graph.nodes.slice(0, 2).map(node => node.id), ['atlas', 'beacon']);
+  assert.ok(graph.edges.every(edge => edge.relation === 'supplies' && edge.attrs.product));
+  assert.ok(graph.edges.some(edge => edge.source === 'delta' && edge.target === 'atlas'));
+  assert.ok(graph.edges.some(edge => edge.source === 'delta' && edge.target === 'beacon'));
+  assert.deepEqual(graph.edges.filter(edge => edge.source === 'forge').map(edge => edge.target), ['cobalt', 'echo']);
+  assert.ok(!graph.edges.some(edge => edge.source === 'forge' && ['atlas', 'beacon'].includes(edge.target)));
+});
+
+test('citation links retain source metadata and only point to earlier synthetic papers', () => {
+  const graph = byKey('citations');
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  assert.deepEqual(graph.nodes.map(node => node.attrs.year), [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]);
+  assert.ok(graph.nodes.every(node => node.type === 'Paper' && node.attrs.authors));
+  for (const edge of graph.edges) {
+    assert.equal(edge.relation, 'cites');
+    assert.equal(edge.attrs.year, nodes.get(edge.source).attrs.year);
+    assert.ok(edge.attrs.year > nodes.get(edge.target).attrs.year);
+    assert.ok(['Background', 'Methods', 'Related work'].includes(edge.attrs.section));
+  }
 });

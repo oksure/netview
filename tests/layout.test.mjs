@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createLayoutStore, fixedPositions, geometryFitsViewport, visibleLabelIds} from '../src/layout.js'
+import {createLayoutCamera, createLayoutStore, fixedPositions, geometryFitsViewport, normalizeLayoutCamera, normalizeLayoutSnapshot, visibleLabelIds} from '../src/layout.js'
 
 const graph = ids => ({nodes: ids.map(id => ({id, label: id, type: id < 'c' ? 'Women' : 'Events'})), links: ids.length > 1 ? [{source: ids[0], target: ids[1]}] : []})
 const position = node => ({x: node.x, y: node.y})
@@ -178,5 +178,243 @@ test('viewport checks include node geometry and detect post-warmup expansion on 
     assert.equal(geometryFitsViewport(nodes, width, height, 1, project), false)
     nodes[0].x = -width
     assert.equal(geometryFitsViewport(nodes, width, height, 1, project), false)
+  }
+})
+
+test('JSON snapshots roundtrip positions, explicit pins and camera without D3 objects or input mutation', () => {
+  const data = graph(['b', 'a', 'c']), original = structuredClone(data), store = createLayoutStore()
+  const [b, a, c] = store.prepare(data).nodes
+  Object.assign(a, {x: 123.456789, y: -987.654321, vx: 8, vy: -6})
+  Object.assign(b, {x: -25, y: 0})
+  Object.assign(c, {x: 50, y: 75})
+  store.pin(a)
+  const camera = {x: 432.125, y: -21.5, k: 2.75}
+  const saved = JSON.parse(JSON.stringify(store.snapshot(camera))), copy = structuredClone(saved)
+  assert.deepEqual(saved, {version: 1, nodes: [
+    {id: 'a', x: a.x, y: a.y, pinned: true},
+    {id: 'b', x: b.x, y: b.y, pinned: false},
+    {id: 'c', x: c.x, y: c.y, pinned: false},
+  ], camera})
+  Object.freeze(saved.nodes[0])
+  Object.freeze(saved.nodes)
+  Object.freeze(saved.camera)
+  Object.freeze(saved)
+  const replay = createLayoutStore(saved), restored = replay.prepare(data)
+  assert.deepEqual(replay.snapshot(camera), saved)
+  assert.deepEqual(data, original)
+  assert.equal(restored.nodes[1].fx, a.x)
+  assert.equal(restored.nodes[0].fx, undefined)
+  assert.equal(restored.nodes[1].vx, 0)
+  restored.nodes[0].x = 999
+  assert.deepEqual(saved, copy)
+})
+
+test('snapshots are detached plain data, not canonical nodes, pins or camera references', () => {
+  const store = createLayoutStore(), [a] = store.prepare(graph(['a'])).nodes
+  store.pin(a)
+  const camera = {x: 10, y: 20, k: 3}, saved = store.snapshot(camera)
+  saved.nodes[0].x = 12345
+  saved.nodes[0].pinned = false
+  saved.camera.x = 99
+  assert.notEqual(a.x, 12345)
+  assert.equal(store.pins.size, 1)
+  assert.equal(camera.x, 10)
+  assert.deepEqual(Object.keys(saved.nodes[0]).sort(), ['id', 'pinned', 'x', 'y'])
+})
+
+test('snapshot distinguishes user pins from freeze and fixed-layout holds', () => {
+  for (const mode of ['force', 'circle', 'columns']) {
+    const store = createLayoutStore(), data = graph(['a', 'b'])
+    const [a] = store.prepare(data, mode, true).nodes
+    store.pin(a)
+    const saved = store.snapshot(), replay = createLayoutStore(JSON.parse(JSON.stringify(saved)))
+    const [ra, rb] = replay.prepare(data, mode, true).nodes
+    assert.deepEqual(replay.snapshot(), saved)
+    assert.equal(ra.fx, ra.x)
+    assert.equal(rb.fx, rb.x)
+    assert.equal(replay.pins.size, 1)
+    replay.prepare(data, 'force', false)
+    assert.equal(ra.fx, ra.x)
+    assert.equal(rb.fx, undefined)
+  }
+})
+
+test('fixed-layout replay keeps saved force positions for a later switch back', () => {
+  for (const mode of ['circle', 'columns']) {
+    const store = createLayoutStore(), data = graph(['a', 'b', 'c'])
+    const [a, b] = store.prepare(data).nodes
+    Object.assign(a, {x: -125.5, y: 90.25})
+    Object.assign(b, {x: 80, y: -5})
+    store.pin(a)
+    store.prepare(data, mode)
+    const saved = JSON.parse(JSON.stringify(store.snapshot())), replay = createLayoutStore(saved)
+    replay.prepare(data, mode)
+    assert.deepEqual(replay.snapshot(), saved)
+    const [ra, rb] = replay.prepare(data, 'force').nodes
+    assert.deepEqual(position(ra), {x: -125.5, y: 90.25})
+    assert.deepEqual(position(rb), {x: 80, y: -5})
+    assert.equal(rb.fx, undefined)
+  }
+})
+
+test('scope-limited replay retains unseen positions and pins until nodes reenter', () => {
+  const saved = {version: 1, nodes: [
+    {id: 'a', x: 123, y: -45, pinned: true},
+    {id: 'b', x: 67, y: 89, pinned: false},
+  ], camera: null}
+  const replay = createLayoutStore(saved)
+  replay.prepare(graph(['b']))
+  assert.equal(replay.pins.size, 1)
+  assert.deepEqual(replay.snapshot(), saved)
+  const [a, b, c] = replay.prepare(graph(['a', 'b', 'c'])).nodes
+  assert.deepEqual(position(a), {x: 123, y: -45})
+  assert.equal(a.fx, 123)
+  assert.deepEqual(position(b), {x: 67, y: 89})
+  assert.ok(Number.isFinite(c.x) && Number.isFinite(c.y))
+  replay.prepare(graph(['c']))
+  assert.equal(replay.snapshot().nodes.length, 3)
+})
+
+test('clearing pins before hidden nodes reenter does not resurrect saved pins', () => {
+  const replay = createLayoutStore({version: 1, nodes: [{id: 'a', x: 100, y: 200, pinned: true}]})
+  replay.prepare(graph(['b']))
+  replay.unpinAll()
+  assert.equal(replay.snapshot().nodes.find(node => node.id === 'a').pinned, false)
+  const [a] = replay.prepare(graph(['a'])).nodes
+  assert.equal(a.fx, undefined)
+  assert.equal(replay.pins.size, 0)
+})
+
+test('unpinning a replayed fixed-layout pin returns to its deterministic slot', () => {
+  for (const mode of ['circle', 'columns']) {
+    const data = graph(['a', 'b']), saved = {version: 1, nodes: [{id: 'a', x: 100, y: 200, pinned: true}]}
+    const replay = createLayoutStore(saved), [a] = replay.prepare(data, mode).nodes
+    replay.togglePin('a')
+    assert.deepEqual(position(a), fixedPositions(data.nodes, mode).get('a'))
+  }
+})
+
+test('invalid snapshots and coordinates fail closed without poisoning force seeds', () => {
+  for (const value of [null, undefined, false, [], {}, {version: 2, nodes: []}, {version: 1, nodes: {}}]) {
+    assert.equal(normalizeLayoutSnapshot(value), null)
+    assert.deepEqual(createLayoutStore(value).prepare(graph(['a'])), createLayoutStore().prepare(graph(['a'])))
+  }
+  const invalid = [NaN, Infinity, -Infinity, 1e308, -1e308, 1e6 + 1, -1e6 - 1, '10', null, {}, []]
+  const entries = invalid.flatMap((value, i) => [
+    {id: `x${i}`, x: value, y: 0, pinned: true},
+    {id: `y${i}`, x: 0, y: value, pinned: true},
+  ])
+  const saved = {version: 1, nodes: [...entries, null, {}, {id: 1, x: 0, y: 0},
+    {id: 'valid', x: -1e6, y: 1e6, pinned: true},
+    {id: 'valid', x: 99, y: 99, pinned: false}], camera: {x: 0, y: 0, k: Infinity}}
+  const normalized = normalizeLayoutSnapshot(saved)
+  assert.deepEqual(normalized, {version: 1, nodes: [{id: 'valid', x: -1e6, y: 1e6, pinned: true}], camera: null})
+  const replay = createLayoutStore(saved), prepared = replay.prepare(graph(entries.map(node => node.id)))
+  assert.ok(prepared.nodes.every(node => Number.isFinite(node.x) && Number.isFinite(node.y)))
+})
+
+test('normalization drops incomplete force coordinates and never coerces a pin flag', () => {
+  const saved = normalizeLayoutSnapshot({version: 1, nodes: [
+    {id: '__proto__', x: 1, y: 2, pinned: 'true', forceX: 1, forceY: Infinity},
+    {id: 'constructor', x: 3, y: 4, pinned: true, forceX: 5, forceY: 6, fx: 100, vx: 99},
+    {id: 'partial', x: 7, y: 8, forceX: 9},
+  ]})
+  assert.deepEqual(saved.nodes, [
+    {id: '__proto__', x: 1, y: 2, pinned: false},
+    {id: 'constructor', x: 3, y: 4, pinned: true, forceX: 5, forceY: 6},
+    {id: 'partial', x: 7, y: 8, pinned: false},
+  ])
+})
+
+test('camera rejects nonfinite, extreme and coerced values but accepts renderer zoom limits', () => {
+  for (const k of [0.01, 1, 1000]) assert.deepEqual(normalizeLayoutCamera({x: 0, y: 1, k}), {x: 0, y: 1, k})
+  for (const k of [0, -1, 0.009, 1001, 1e308, Infinity, NaN, '2', null]) {
+    assert.equal(normalizeLayoutCamera({x: 0, y: 0, k}), null)
+  }
+  for (const x of [Infinity, NaN, 1e308, -1e308, 1e6 + 1, '1']) {
+    assert.equal(normalizeLayoutCamera({x, y: 0, k: 1}), null)
+    assert.equal(normalizeLayoutCamera({x: 0, y: x, k: 1}), null)
+  }
+})
+
+function mockCamera(width, height, ratio) {
+  let center = {x: 0, y: 0}, scale = 1
+  const calls = []
+  return {
+    calls,
+    zoom(k, duration) {
+      if (k === undefined) return scale
+      calls.push(['zoom', k, duration])
+      scale = k
+    },
+    centerAt(x, y, duration) {
+      if (x === undefined) return {...center}
+      calls.push(['centerAt', x, y, duration])
+      center = {x, y}
+    },
+    project(x, y) { return {x: (width / 2 + (x - center.x) * scale) * ratio, y: (height / 2 + (y - center.y) * scale) * ratio} },
+  }
+}
+
+test('camera replay is graph-space portable across mobile/desktop and pixel ratios', () => {
+  const saved = {x: 175.25, y: -81.5, k: 2.125}
+  for (const [width, height, ratio] of [[390, 420, 3], [1440, 900, 1], [800, 600, 2]]) {
+    const fg = mockCamera(width, height, ratio), camera = createLayoutCamera(saved)
+    assert.deepEqual(camera.snapshot(null), saved)
+    camera.resize()
+    assert.equal(camera.pendingFit, false)
+    assert.equal(camera.automaticFit, false)
+    camera.restore(fg)
+    assert.deepEqual(fg.calls, [['zoom', saved.k, 0], ['centerAt', saved.x, saved.y, 0]])
+    assert.deepEqual(fg.project(saved.x, saved.y), {x: width * ratio / 2, y: height * ratio / 2})
+    assert.deepEqual(camera.snapshot(fg), saved)
+    camera.restore(fg)
+    camera.resize()
+    assert.equal(fg.calls.length, 2)
+    assert.equal(camera.pendingFit, false)
+    assert.equal(camera.automaticFit, false)
+  }
+})
+
+test('camera getter captures live pan/zoom and a mode change may explicitly request fit', () => {
+  const fg = mockCamera(800, 600, 1), camera = createLayoutCamera({x: 25, y: 30, k: 2})
+  camera.restore(fg)
+  camera.stop()
+  fg.centerAt(-200, 300)
+  fg.zoom(4)
+  assert.deepEqual(camera.snapshot(fg), {x: -200, y: 300, k: 4})
+  camera.resize()
+  assert.equal(camera.pendingFit, false)
+  camera.reset()
+  assert.equal(camera.pendingFit, true)
+  assert.equal(camera.automaticFit, true)
+  camera.stop()
+  assert.equal(camera.pendingFit, false)
+  assert.equal(camera.automaticFit, false)
+})
+
+test('explicit fit/gesture before the ready frame cancels pending camera replay', () => {
+  const fg = mockCamera(800, 600, 1), camera = createLayoutCamera({x: 25, y: 30, k: 2})
+  camera.restore(null)
+  camera.stop()
+  camera.restore(fg)
+  assert.deepEqual(fg.calls, [])
+  assert.deepEqual(camera.snapshot(fg), {x: 0, y: 0, k: 1})
+})
+
+test('missing or invalid cameras keep normal initial fit and wait for a real viewport', () => {
+  for (const value of [null, undefined, {x: Infinity, y: 0, k: 1}, {x: 0, y: 0, k: 0}]) {
+    const fg = mockCamera(800, 600, 1), camera = createLayoutCamera(value)
+    assert.equal(camera.pendingFit, true)
+    assert.equal(camera.automaticFit, true)
+    assert.equal(camera.snapshot(fg), null)
+    camera.restore(null)
+    assert.equal(camera.snapshot(fg), null)
+    camera.restore(fg)
+    assert.deepEqual(camera.snapshot(fg), {x: 0, y: 0, k: 1})
+    camera.pendingFit = false
+    camera.resize()
+    assert.equal(camera.pendingFit, true)
+    assert.deepEqual(fg.calls, [])
   }
 })

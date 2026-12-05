@@ -2,7 +2,7 @@
 
 `src/datasets.js` exports the named `catalog` array of `{key, graph, source,
 url}` entries. Its first entry and default graph export are Les Miserables
-(`lesmis`). The other keys are `karate`, `davis`, and `orbit`. Importing the
+(`lesmis`). The other keys are `karate`, `davis`, `orbit`, `supply`, `citations`, and `model`. Importing the
 catalog does not fetch data or require Python.
 
 ## Provenance
@@ -19,6 +19,9 @@ the original publications.
 | `karate` | Zachary's Karate Club | 34 | 78 | Source `club` attribute retained and used as type: 17 `Mr. Hi`, 17 `Officer` | Source integers, 1-7; sum 231 |
 | `davis` | Davis Southern Women | 32 | 89 | 18 `Woman` (`bipartite: 0`), 14 `Event` (`bipartite: 1`) | Unweighted; no `weight` property added |
 | `orbit` | Orbit Sessions | 16 | 22 | Existing fictional Space/Artist/Release/Label types | Unweighted |
+| `supply` | Synthetic supply chain | 13 | 14 | Fictional manufacturers, suppliers, customers and service; activity and synthetic flag | Unweighted |
+| `citations` | Synthetic citation network | 9 | 14 | Fictional papers with years 2017-2025, authors and synthetic flag | Unweighted |
+| `model` | Synthetic GCN link prediction | 36 | 83 | Synthetic entities; **training-positive edges only**; evaluation labels and model scores kept outside the graph | Unweighted |
 
 All classic graphs are simple and undirected. Orbit remains the existing
 directed example from [`src/sample.js`](./src/sample.js), imported unchanged.
@@ -59,6 +62,164 @@ the two bipartite sets. The catalog preserves all names, event identifiers
 does not project the network into woman-woman ties, turn events into
 communities, invent event dates, or treat endpoint order as direction.
 
+### Synthetic Supply Chain
+
+`supply` is an authored, directed teaching fixture in
+[`src/datasets/synthetic.js`](./src/datasets/synthetic.js). All company names,
+activities and links are fictional. An arrow means **supplier -> customer**;
+it carries no volume, market-share, exclusivity, probability or risk estimate.
+Each link retains `attrs.product`, `attrs.source: synthetic-supply-v1`, a
+unique `attrs.source_record` (`S1` through `S14`), and `attrs.synthetic: true`.
+Every node also carries `attrs.synthetic: true`.
+
+The standalone optional `Compare({g, onSelect})` view in
+[`src/Compare.jsx`](./src/Compare.jsx) accepts this graph without App changes;
+`onSelect`, when provided, receives a node ID. The default focal pair is the
+first two nodes, Atlas Mobility and Beacon Devices. With incoming/upstream
+links and one hop, the sets are:
+
+- A only: Cobalt Cells.
+- Common: Delta Chips.
+- B only: Echo Displays.
+
+With **up to two hops**, direct suppliers stay included. Forge Metals becomes
+common through `Forge -> Cobalt -> Atlas` (edge records #6, #2) and
+`Forge -> Echo -> Beacon` (#7, #5). Ion Wafers is common through Delta Chips;
+Glint Chemicals is A only and Helix Glass is B only. Downstream instead
+compares customers: North Retail is common, Fleet Services is A only, and
+Beacon Outlet is B only. Regional Repair becomes common at two hops.
+
+`src/compare.js` partitions reachable node IDs, excluding both focal nodes
+from membership. All simple observed paths of length 1 through the selected
+bound are retained, including parallel records and alternatives, rather than
+claiming one inferred or predicted link. Focal nodes may be intermediate
+steps on a path, but cycles and repeated nodes within a path are excluded.
+Evidence lists the actual oriented endpoint pairs, relation, edge record
+numbers and source tags. With an undirected graph, direction is unavailable
+and either endpoint is traversable. 'Only' means absent from the other
+bounded observed neighborhood, **not** absent from the real supply chain.
+
+### Synthetic Citation Network
+
+`citations` uses the same graph contract to demonstrate a different domain.
+The nine paper titles and author names are invented; they are not a
+bibliography, publication record or research finding. Node attributes retain
+integer `year`, `authors`, and `synthetic: true`. Arrows run **citing paper ->
+cited paper**, always toward an earlier year in this fixture. Link attributes
+retain `source: synthetic-citations-v1`, a unique `source_record` (`C1` through
+`C14`), the citing paper's `year`, citation `section`, and `synthetic: true`.
+There are no fabricated DOIs or real-publication source claims.
+
+The supply and citation fixtures are original synthetic examples, not NetworkX snapshots
+or external datasets. Neither of these two contains a trained model, predicted overlay,
+empirical result, grant outcome or evidence of a real firm/publication.
+Their catalog source links point to `dataset-notices.txt`, the copy of this
+document emitted by the existing Vite build, rather than an unavailable
+development-source URL in a production bundle.
+
+### Optional CPU-Trained GCN Example
+
+`model` is a separate synthetic, transductive link-prediction example. It is
+not a grant result, an empirical finding, a real supply network, live inference
+or evidence of general model superiority. `src/ModelDemo.jsx` exports
+`ModelDemo({g, onSelect})`; the optional callback receives a node ID. The
+parent application can restrict this view to catalog key `model`. Importing
+the dataset requires no Python, training process, checkpoint or API.
+
+The reproducible generator is `src/datasets/model-example-train.py`, with
+static output `model-example-run.json` and graph adapter `model-example.js`.
+It samples one 36-node undirected synthetic block graph with within-block
+probability 0.48 and between-block probability 0.045 (three latent blocks of
+12). Those block IDs are **not features or published node attributes**.
+Graph, pair split, feature and weight seeds are fixed at 71, 184, 902 and 131.
+
+All 630 unordered node pairs are randomly partitioned **independently of
+labels** before adjacency or features are constructed: 472 training pairs
+(83 synthetic positives, 389 synthetic nonedges), and 158 held-out evaluation
+pairs (38 positives, 120 nonedges). There is no negative sampling that consults
+held-out positive labels. This is pair holdout, not a holdout of unseen nodes;
+all 36 nodes are known to the encoder.
+
+Only the 83 training positives become graph edges. They carry
+`attrs.split: train`, source `synthetic-gcn-v1`, run ID and record IDs `T1`
+through `T83`. Synthetic negative training pairs are supervision, not graph
+edges. Held-out pairs, labels and scores exist only in the separate evaluation
+artifact; none enter the graph adjacency, node attributes, features, loss,
+early stopping, hyperparameter choice or model selection. The trainer's
+function accepts only training pairs and training labels. Features are a
+seeded independent 36-by-10 Gaussian matrix, scaled by `sqrt(10)`, generated
+after the split. No full-graph degree or latent block membership is used.
+
+Both encoders are actually trained on CPU, using NumPy float64 and analytical
+gradients checked against central finite differences:
+
+```text
+S = D^(-1/2) (A_train + I) D^(-1/2)
+H_0 = X
+H_(l+1) = tanh(S H_l W_l)
+score(u,v) = dot(H_L[u], H_L[v]) / sqrt(12) + bias
+```
+
+One versus two learned graph-convolution layers have 121 versus 265 trainable
+parameters, with hidden width 12. Both use 600 fixed Adam epochs, learning
+rate 0.015, training-class-balanced binary cross-entropy and L2 0.002. There
+is no held-out early stopping or seed search. Exported scores are **raw,
+uncalibrated logits, not probabilities**, and are never inserted as observed
+edges. Evaluation labels are explicitly marked evaluation-only in the view.
+
+The checked run `8f24f696b755ba30` reports:
+
+| Encoder | Training loss, initial -> final | Held-out ROC AUC | Held-out average precision |
+| --- | --- | ---: | ---: |
+| 1 layer | 0.696111 -> 0.649657 | 0.777851 | 0.441846 |
+| 2 layers | 0.710470 -> 0.479371 | 0.778070 | 0.440605 |
+
+These are descriptive metrics from one small split, not confidence estimates
+or a claim that deeper is better. The artifact records the generator SHA-256,
+configuration, runtime versions, and hashes of training pairs, normalized
+adjacency and features. The run ID binds the script, configuration and training
+inputs; evaluation labels are not part of the trained-input fingerprint.
+
+Reproduce with Python 3.13.9, NumPy 2.3.5 and scikit-learn 1.7.2 already
+installed. No dependency installation, network or GPU is used:
+
+```sh
+netless env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 src/datasets/model-example-train.py --check
+netless env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 tests/model_example_test.py
+netless node --test tests/model-example.test.mjs tests/datasets.test.mjs
+netless python3 tests/model_demo_browser.py
+```
+
+`--check` retrains both models, verifies the artifact and prints concise real
+metrics. `--write` regenerates only the adjacent JSON artifact. Scores are
+compared with `rtol=1e-8, atol=1e-9`; source, split and runtime metadata must
+match. CPU/BLAS differences outside this tolerance or version changes fail
+loudly instead of silently accepting a different run. No model weights or
+checkpoints are bundled or loaded by the browser.
+
+The view also accepts optional offline `predictions.csv`, capped by the
+existing 5 MiB / 10,000-row parser. Required columns are:
+
+```csv
+source,target,score_1layer,score_2layer,run_id,evaluation_label
+n01,n02,0.42,-0.17,my-offline-run,positive
+```
+
+`evaluation_label` is optional and may be empty, `positive` or `negative`.
+Sources/targets must match current graph IDs; self-pairs, duplicate/reversed
+pairs, already-observed edges, unknown columns, non-finite/blank/nondecimal
+scores, scores outside +/-1,000,000 and mixed run IDs are rejected. Imports
+replace the score table only, never graph edges. Imported architecture,
+provenance and evaluation labels are **unverified declarations**: bundled
+metrics and training metadata disappear, and are not recomputed or attributed
+to the CSV. A graph-topology mismatch also suppresses bundled predictions.
+The download button exports the current score table with formula escaping.
+No arbitrary checkpoint, code execution, training or external call is offered.
+The optional ModelDemo browser check uses the existing Python Playwright/Edge
+setup, an in-memory Vite build and a loopback-only server. It covers scores,
+filters, node selection, invalid/valid CSV imports, metric suppression,
+export/restore, graph mismatch, metadata and overflow at 1440/900/390/320px.
+
 ## Conversion and Verification
 
 `src/datasets/{lesmis,karate,davis}.js` retain NetworkX's node/edge iteration
@@ -67,7 +228,8 @@ IDs to strings, copies attributes into `attrs`, adds documented type/relation
 labels, and preserves numeric edge `weight` when present. Every graph has
 `name`, `directed`, `nodes`, and `edges`; nodes have `id`, `label`, `type`,
 `attrs`, and `row`; edges have `source`, `target`, `relation`, and `row`, plus
-optional `weight`.
+optional `weight`. The synthetic graphs additionally retain per-link `attrs`
+for provenance and domain-specific values; classic records remain unchanged.
 
 Node and edge `row` values each start at 2, matching the current sample/CSV
 contract. They are synthetic converted-record numbers (as if preceded by one
@@ -92,7 +254,17 @@ already installed, run from the repository root:
 ```sh
 netless python3 src/datasets/networkx_snapshot.py --check
 netless node --test tests/datasets.test.mjs
+netless node --test tests/compare.test.mjs
+netless python3 tests/compare_browser.py
 ```
+
+The optional Compare browser check requires Python Playwright and
+`/usr/bin/microsoft-edge`, matching the existing browser smoke setup. It
+builds an independent harness in memory, listens only on loopback, and closes
+the browser and server at exit. No App change or inference endpoint is used.
+It covers both focal selectors, swapping, direction, depth, exact evidence,
+selection callbacks, graph changes, undirected/empty states, and overflow at
+1440, 900, 390 and 320 pixels (also a constrained desktop workspace).
 
 For a reproducible snapshot rendering, `python3
 src/datasets/networkx_snapshot.py lesmis` prints the complete `lesmis.js`

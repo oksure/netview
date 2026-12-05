@@ -16,3 +16,11 @@ test('overview refuses partial whole-graph views above either bound',()=>{
   assert.ok(!canShowAll({nodes:Array(501),edges:[]}))
   assert.ok(!canShowAll({nodes:[],edges:Array(4001)}))
 })
+test('expansion keeps root and exposes second-hop edges; relation filter changes display only',()=>{
+  const g={nodes:['a','b','c'].map(id=>({id,label:id,type:'t'})),edges:[{source:'a',target:'b',relation:'cites'},{source:'b',target:'c',relation:'writes'}]}
+  const idx=indexGraph(g), types=new Map()
+  assert.deepEqual(projectGraph(g,idx,types,'a').nodes.map(n=>n.id),['a','b'])
+  assert.deepEqual(projectGraph(g,idx,types,'a',['b']).nodes.map(n=>n.id),['a','b','c'])
+  assert.equal(projectGraph(g,idx,types,null,[],'writes').links.length,1)
+  assert.equal(idx.adjacent.get('b').length,2)
+})

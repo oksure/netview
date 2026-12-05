@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import worker from '../worker.js';
+import { indexGraph, inquire } from '../src/inquiry.js';
+import { citations } from '../src/datasets/synthetic.js';
 
 const schema = await readFile(new URL('../schema.sql', import.meta.url), 'utf8');
 const migration = await readFile(new URL('../migrations/0002_daily_cap_1000.sql', import.meta.url), 'utf8');
@@ -30,6 +32,10 @@ const supported = [
   ['Show outgoing links', 'outgoing'],
   ['Which nodes does this node point to?', 'outgoing'],
   ['나가는 간선을 보여줘', 'outgoing'],
+  ['이 논문을 인용한 논문은?', 'incoming'],
+  ['이 논문이 인용하는 논문은?', 'outgoing'],
+  ['Which papers cite this paper?', 'incoming'],
+  ['Which papers does this paper cite?', 'outgoing'],
   ['Relations', 'relations'],
   ['List edges for this node', 'relations'],
   ['관계 목록', 'relations'],
@@ -179,11 +185,10 @@ test('KO/EN paraphrases and both frontend samples reach the AI planner, returnin
 test('explicit unsupported qualifiers are rejected even if AI would drop the condition', async t => {
   const { env, calls, statements } = setup(t);
   for (const question of [
-    'Neighbors since 2020', '이 논문을 인용한 논문 중 2020년 이후 것은?',
     'Top 5 neighbors', 'Show only red neighbors', 'Neighbors with weight > 3',
     'Show neighbors except Bob', 'Compare incoming and outgoing', 'Shortest path',
     '3-hop neighbors', 'Average degree',
-    '이웃 중 기업만', '2020년 이후 이웃', '선택한 노드의 속성 중 연도만',
+    '이웃 중 기업만', '선택한 노드의 속성 중 연도만',
   ]) {
     const response = await worker.fetch(request({ question }), env);
     assert.equal(response.headers.get('X-Netview-Generation'), null);
@@ -191,6 +196,140 @@ test('explicit unsupported qualifiers are rejected even if AI would drop the con
   }
   assert.equal(calls.length, 0);
   assert.equal(statements.length, 0);
+});
+
+test('one explicit year clause is deterministic while remaining intent stays enum-only and question-only', async t => {
+  const { env, calls } = setup(t, '{"op":"incoming"}');
+  const cases = [
+    ['이 논문을 인용한 논문 중 2020년 이후 것은?', 'peer', 'gte'],
+    ['2020년 이후에 이 논문을 인용한 논문', 'peer', 'gte'],
+    ['이 논문을 인용한 논문 2020년 이후만?', 'peer', 'gte'],
+    ['이 논문을 인용한 논문 2020년 초과', 'peer', 'gt'],
+    ['이 논문을 인용한 논문 2020년 이전', 'peer', 'lte'],
+    ['이 논문을 인용한 논문 2020년 이하', 'peer', 'lte'],
+    ['이 논문을 인용한 논문 2020년 미만', 'peer', 'lt'],
+    ['이 논문을 인용한 논문 2020년에', 'peer', 'eq'],
+    ['Incoming papers published after 2020', 'peer', 'gt'],
+    ['Incoming nodes on or after 2020', 'peer', 'gte'],
+    ['Neighbors since 2020', 'peer', 'gte'],
+    ['2020년 이후 이웃', 'peer', 'gte'],
+    ['Incoming papers before 2020', 'peer', 'lt'],
+    ['Incoming papers on or before 2020', 'peer', 'lte'],
+    ['Incoming papers in 2020', 'peer', 'eq'],
+    ['Incoming edges after 2020', 'edge', 'gt'],
+    ['이 노드로 들어오는 연결 2020년 이상', 'edge', 'gte'],
+    ['Incoming edges year >= 2020', 'edge', 'gte'],
+    ['Incoming edges year > 2020', 'edge', 'gt'],
+    ['Incoming edges year <= 2020', 'edge', 'lte'],
+    ['Incoming edges year < 2020', 'edge', 'lt'],
+    ['Incoming edges year = 2020', 'edge', 'eq'],
+  ];
+  for (const [question, target, operator] of cases) {
+    const response = await worker.fetch(request({ question }), env);
+    await expectJson(response, 200, { op: 'incoming', yearFilter: { target, operator, year: 2020 } });
+    const input = calls.at(-1).input;
+    assert.doesNotMatch(input.messages[1].content, /2020/);
+    assert.deepEqual(Object.keys(input.response_format.json_schema.schema.properties), ['op']);
+    assert.equal(Object.hasOwn(input, 'tools'), false);
+    assert.equal(input.messages.length, 2);
+  }
+  assert.equal(calls.length, cases.length);
+});
+
+test('ambiguous, compound, invalid, negated or extra year conditions fail before budget and model', async t => {
+  const { env, calls, statements } = setup(t);
+  for (const question of [
+    'Show incoming citations after 2020', 'Show connections to papers after 2020',
+    'Show incoming after 2020', 'Incoming edges in the year 2020',
+    'Neighbors 2020', 'Neighbors after 0999', 'Neighbors after 3000',
+    'Neighbors after 2020 and before 2022', 'Neighbors between 2020 and 2022',
+    'Neighbors not after 2020', 'Neighbors after 2020 or missing year',
+    'Neighbors before and after 2020', 'Neighbors never after 2020',
+    'Neighbors after 2020 through present',
+    'Neighbors after 2020 inclusive', 'Neighbors since 2020 exclusive',
+    'Neighbors after 2020-01-01', 'Neighbors after 2020.5',
+    'Neighbors after 2020 BC', 'Neighbors around 2020',
+    '2020년 이후가 아닌 이웃', '2020년 이후 2022년까지 이웃',
+    '2020년 이후 3단계 이웃', '2020년 이후 이웃 중 기업만',
+    'Show only red neighbors after 2020', 'Neighbors after 2020 with weight > 3',
+  ]) await expectJson(await worker.fetch(request({ question }), env), 200, { op: 'unsupported' });
+  assert.equal(calls.length, 0);
+  assert.equal(statements.length, 0);
+});
+
+test('year filters cannot extend relations, attributes, two-hop or model-defined parameter surfaces', async t => {
+  const { env, transport, calls } = setup(t);
+  for (const op of ['relations', 'attributes', 'twohop', 'unsupported']) {
+    transport.respond = () => Response.json(completion(JSON.stringify({ op })));
+    await expectJson(await worker.fetch(request({ question: 'Nodes after 2020' }), env), 200, { op: 'unsupported' });
+  }
+  for (const content of [
+    '{"op":"incoming","yearFilter":{"target":"edge","operator":"gt","year":2010}}',
+    '{"op":"incoming","year":2020}',
+  ]) {
+    transport.respond = () => Response.json(completion(content));
+    await expectJson(await worker.fetch(request({ question: 'Nodes after 2020' }), env), 502, { error: 'invalid_ai_response' });
+  }
+  for (const op of ['neighbors', 'outgoing']) {
+    transport.respond = () => Response.json(completion(JSON.stringify({ op })));
+    await expectJson(await worker.fetch(request({ question: 'Nodes after 2020' }), env), 200,
+      { op, yearFilter: { target: 'peer', operator: 'gt', year: 2020 } });
+  }
+  assert.equal(calls.length, 8);
+});
+
+test('the year plan executes locally against node attrs without uploading graph context', async t => {
+  const { env, calls } = setup(t, '{"op":"incoming"}');
+  const graph = indexGraph({ directed: true, nodes: [
+    { id: 'a', label: 'Private selected paper', attrs: { year: 2010 }, row: 2 },
+    { id: 'b', label: 'Private citing paper', attrs: { year: '2020' }, row: 3 },
+    { id: 'c', label: 'Private undated paper', attrs: {}, row: 4 },
+  ], edges: [
+    { source: 'b', target: 'a', relation: 'private relation', year: 2018, row: 2 },
+    { source: 'c', target: 'a', relation: 'private relation', year: 2022, row: 3 },
+  ] });
+  const question = '이 논문을 인용한 논문 중 2020년 이후 것은?';
+  const response = await worker.fetch(request({ question }), env);
+  assert.equal(response.status, 200);
+  const { op, yearFilter } = await response.json();
+  const answer = inquire(graph, 'a', op, yearFilter);
+  assert.match(answer.title, /이웃 1개 . 엣지 1개/);
+  assert.deepEqual(answer.rowIds, [2]);
+  assert.match(answer.body, /Private citing paper/);
+  assert.doesNotMatch(calls[0].options.body, /Private|private relation|yearFilter|attrs/);
+});
+
+test('year-filtered calls retain BYOK validation and consume the same atomic daily budget', async t => {
+  const { env, db, calls, transport } = setup(t);
+  const day = new Date().toISOString().slice(0, 10);
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run(day, 999);
+  transport.respond = () => {
+    const output = completion();
+    output.usage.is_byok = false;
+    return Response.json(output);
+  };
+  const question = 'Neighbors since 2020';
+  await expectJson(await worker.fetch(request({ question }), env), 502, { error: 'invalid_ai_response' });
+  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, 1000);
+  await expectJson(await worker.fetch(request({ question }), env), 429, { error: 'daily_limit_reached' });
+  assert.equal(calls.length, 1);
+});
+
+test('p17 citation smoke phrase plans incoming peer year >= 2020 and returns only p20', async t => {
+  const { env } = setup(t, '{"op":"incoming"}');
+  // Live smoke: select Synthetic citation network, focus p17 (Flow foundations), ask this phrase.
+  const question = '이 논문을 인용한 논문 중 2020년 이후 것은?';
+  const response = await worker.fetch(request({ question }), env);
+  assert.equal(response.status, 200);
+  const plan = await response.json();
+  assert.deepEqual(plan, { op: 'incoming', yearFilter: { target: 'peer', operator: 'gte', year: 2020 } });
+  const index = indexGraph(citations);
+  const answer = inquire(index, 'p17', plan.op, plan.yearFilter);
+  assert.match(answer.title, /이웃 1개 . 엣지 1개/);
+  assert.equal(answer.body, 'Mapping supplier ties');
+  assert.deepEqual(answer.rowIds, [4]);
+  assert.deepEqual(answer.refs, ['엣지 #4', '노드 CSV #5']);
+  assert.deepEqual(inquire(index, 'p17', 'incoming', { target: 'edge', operator: 'gte', year: 2020 }).rowIds, [4]);
 });
 
 test('the model handles semantic refusals outside the explicit qualifier guard', async t => {

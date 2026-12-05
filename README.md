@@ -6,15 +6,25 @@ Development edition of NetView. Open two CSV files in the browser, focus a node,
 
 ## Try it
 
-Choose **CSV 열기**, select the node and edge files, and map the columns. A node table needs a unique ID. An edge table needs source and target IDs from that table. Label, type and relation columns are optional. Enable **Directed edges** when direction matters. The sample files are in `public/examples/`.
+Choose **CSV 열기**, select your files, and verify the mapped columns in the preview. An edge list alone is enough: its distinct endpoint IDs become the nodes. Provide a separate node table to include isolates or attach attributes. IDs stay strings. Set graph direction explicitly; weight, year and time are optional. Sample files are in `public/examples/`.
 
 The dataset picker includes Les Misérables (co-appearances), Zachary's Karate Club (ties among members), Davis Southern Women (people attending events), and Orbit Sessions. Source and license details are in DATASETS.md. Switching to an example keeps the most recently imported CSV in memory until the page is closed or reloaded.
 
-Examples open in whole-network view. Local files start with the selected node and its neighbors, including edges *between* those neighbors. Entire graphs can be displayed up to 500 nodes / 4,000 edges. The neighborhood view draws at most 80 neighbors and 400 edges. Inquiry always uses the full data for the selected node regardless of what is drawn.
+Examples open in whole-network view. Local files start with the selected node and its neighbors, including edges *between* those neighbors. Click a neighbor to move the focus, or use its branch button to expand that neighborhood without leaving the original node. The back button restores the previous view in the active session. An overview supports 500 nodes / 4,000 edges. Neighborhood expansion stops at 80 peers per root, 20 extra roots, 500 visible nodes and 400 edges. The relationship selector filters the display and table, not the population used by inquiry.
 
 Force mode reveals topology; pause it to compare a stable map. Drag a node to pin it, toggle the focused node's pin from the toolbar, or clear all pins. Circle mode gives a repeatable ordering; type columns are useful for bipartite networks. Zoom and fit affect the camera, not graph topology. A pin is a viewing choice, not a data edit.
 
-Files stay in memory. Reloading clears the session. There is no account, file sync, or server-side graph storage. Up to 5 MiB and 10,000 data records per file. Evidence numbers identify CSV records, including the header, rather than physical lines inside quoted values.
+Files stay in memory unless you explicitly save. The session menu offers one browser slot, a portable JSON replay and current PNG/node CSV/edge CSV export. A replay restores the graph, navigation path, selected relationships, expansion, camera, pins and saved answer evidence without calling a model. Treat a full replay as private data. Only built-in examples have shareable deep links. Import limits are 5 MiB and 10,000 data records per CSV. Evidence numbers identify records including the header, not physical lines within quoted values.
+
+## 수업에서 바로 써보기
+
+1. [합성 인용망](https://netview-lab.oksure.workers.dev/#sample=citations&node=p17&scope=ego)에서 **“이 논문을 인용한 논문 중 2020년 이후 것은?”**이라고 묻는다. 방향, 기준 연도, 상대 노드의 출판연도와 근거 행을 확인한다. 연도 없는 데이터는 추정하지 않는다.
+2. **세션 → 현재 세션 저장**을 누른 뒤 다른 예제를 연다. 다시 불러와 **AI 없이 다시 계산**하면 같은 자료에서 답을 검산할 수 있다. 민감한 파일은 **AI 허용**을 끄고 탐색한다.
+3. [합성 공급망](https://netview-lab.oksure.workers.dev/#sample=supply&node=atlas&scope=ego)에서 **두 기업 비교**를 연다. 상류 1단계에서 보이는 공통 공급처와 두 단계까지 포함했을 때 새로 드러나는 공통 공급처의 경로를 대조한다. 이것은 생산 중단이나 손실액 예측이 아니다.
+
+Private cloud accounts and cross-device storage are optional, separately configured features; they are not enabled on the anonymous development deployment. See [operator notes](cloud/README.md). The local file, display and replay flows do not depend on OAuth or R2.
+
+The optional **GCN link prediction** teaching example compares two CPU-trained models (one and two graph-convolution layers). The ordinary canvas contains observed training edges only. Candidate scores and held-out labels are shown separately. These synthetic results are not evidence about real institutions or a grant-funded empirical dataset. The dataset notice includes provenance and reproduction instructions.
 
 The Worker sends the typed question to OpenRouter, pinned to Anthropic's Claude Haiku 5.5; it does not attach the CSV, node label or graph. Do not put confidential material in the question. The response must attest to the expected model, Anthropic and BYOK before the operation can run locally. No alternate provider or subscription fallback is configured. Supported questions concern neighbors, direction, relationship types, two-hop distance and node attributes. D1 reserves at most 1,000 inference attempts per UTC day across the service. The lab's dedicated OpenRouter key also has a $50 monthly limit including BYOK. Exhausting either budget does not affect local exploration.
 

@@ -2,7 +2,7 @@ import React from "react";
 
 import { useRef, useCallback, useEffect, useState, useMemo } from "react";
 import ForceGraph2D from "react-force-graph-2d";
-import { createLayoutStore, geometryFitsViewport, visibleLabelIds } from "./layout.js";
+import { createLayoutCamera, createLayoutStore, geometryFitsViewport, normalizeLayoutSnapshot, visibleLabelIds } from "./layout.js";
 
 export interface GraphNode {
   id: string;
@@ -32,6 +32,12 @@ export interface GraphData {
 
 export type LayoutMode = "force" | "circle" | "columns";
 
+export interface LayoutSnapshot {
+  version: 1;
+  nodes: {id: string; x: number; y: number; pinned: boolean; forceX?: number; forceY?: number}[];
+  camera: {x: number; y: number; k: number} | null;
+}
+
 export interface Props {
   data: GraphData;
   gravity?: number;
@@ -53,6 +59,9 @@ export interface Props {
   unpinTrigger?: number;
   pinTrigger?: number;
   onPinsChange?: (count: number) => void;
+  /** Mount-only replay; the owning workspace key is the reset boundary. */
+  initialLayout?: unknown;
+  layoutRef?: React.MutableRefObject<(() => LayoutSnapshot) | null>;
 }
 
 const GROUP_COLORS = [
@@ -87,19 +96,26 @@ export default function ForceGraphCanvas({
   unpinTrigger = 0,
   pinTrigger = 0,
   onPinsChange,
+  initialLayout,
+  layoutRef,
 }: Props) {
+  const [restoredLayout] = useState(() => normalizeLayoutSnapshot(initialLayout));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const fgRef = useRef<any>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const pendingFitRef = useRef(true);
-  const automaticFitRef = useRef(true);
+  const cameraRef = useRef(createLayoutCamera(restoredLayout?.camera));
+  const camera = cameraRef.current;
+  // Replay opens at the saved positions, without a browser-dependent warmup.
+  // Physics controls or a drag resume the simulation; selection/pan do not.
+  const [replayHeld, setReplayHeld] = useState(Boolean(restoredLayout?.nodes.length));
+  const physicsRef = useRef({gravity, chargeStrength, linkDistance, mode, frozen});
   const previousModeRef = useRef(mode);
   const triggersRef = useRef({ fitTrigger, unpinTrigger, pinTrigger });
   const pinsCallbackRef = useRef(onPinsChange);
   pinsCallbackRef.current = onPinsChange;
   const pinCountRef = useRef(-1);
   const storeRef = useRef<ReturnType<typeof createLayoutStore> | null>(null);
-  if (!storeRef.current) storeRef.current = createLayoutStore();
+  if (!storeRef.current) storeRef.current = createLayoutStore(restoredLayout);
   const store = storeRef.current;
   const labelIdsRef = useRef(new Set<string>());
   const [dims, setDims] = useState({ width: 0, height: 0 });
@@ -112,6 +128,17 @@ export default function ForceGraphCanvas({
     pinCountRef.current = count;
     pinsCallbackRef.current?.(count);
   }, [store]);
+
+  useEffect(() => {
+    if (!layoutRef) return;
+    const snapshot = () => {
+      return store.snapshot(camera.snapshot(fgRef.current)) as LayoutSnapshot;
+    };
+    layoutRef.current = snapshot;
+    return () => {
+      if (layoutRef.current === snapshot) layoutRef.current = null;
+    };
+  }, [layoutRef, store, camera]);
 
   // D3 receives private, canonical objects so selection and scope reentry retain pins.
   // The owning Workspace key, not the selected node, is the dataset reset boundary.
@@ -150,14 +177,13 @@ export default function ForceGraphCanvas({
       if (width <= 0 || height <= 0) return;
       setDims(previous => {
         if (previous.width === width && previous.height === height) return previous;
-        pendingFitRef.current = true;
-        automaticFitRef.current = true;
+        camera.resize();
         return { width, height };
       });
     });
     obs.observe(el);
     return () => obs.disconnect();
-  }, []);
+  }, [camera]);
 
   // Update physics without touching positions or user pins.
   useEffect(() => {
@@ -169,14 +195,19 @@ export default function ForceGraphCanvas({
     if (center?.strength) center.strength(gravity);
     const link = fg.d3Force("link");
     if (link?.distance) link.distance(linkDistance);
+    const previous = physicsRef.current;
+    if (previous.gravity !== gravity || previous.chargeStrength !== chargeStrength ||
+        previous.linkDistance !== linkDistance || previous.mode !== mode || previous.frozen !== frozen) {
+      setReplayHeld(false);
+      physicsRef.current = {gravity, chargeStrength, linkDistance, mode, frozen};
+    }
     if (previousModeRef.current !== mode) {
-      pendingFitRef.current = true;
-      automaticFitRef.current = true;
+      camera.reset();
       previousModeRef.current = mode;
     }
     fg.d3ReheatSimulation();
     publishPins();
-  }, [gravity, chargeStrength, linkDistance, layoutData, mode, publishPins, hasDimensions]);
+  }, [gravity, chargeStrength, linkDistance, layoutData, mode, frozen, publishPins, hasDimensions, replayHeld, camera]);
 
   // Memoize the value, not the function — passing a fresh {nodes, links} object on every
   // render makes react-force-graph treat the data as new and re-init the simulation,
@@ -218,15 +249,15 @@ export default function ForceGraphCanvas({
   useEffect(() => {
     if (fitTrigger === triggersRef.current.fitTrigger) return;
     triggersRef.current.fitTrigger = fitTrigger;
-    pendingFitRef.current = false;
-    automaticFitRef.current = false;
+    camera.stop();
     fgRef.current?.zoomToFit?.(400, Math.min(60, dims.width * 0.12, dims.height * 0.12));
-  }, [fitTrigger, dims]);
+  }, [fitTrigger, dims, camera]);
 
   useEffect(() => {
     if (unpinTrigger === triggersRef.current.unpinTrigger) return;
     triggersRef.current.unpinTrigger = unpinTrigger;
     store.unpinAll();
+    setReplayHeld(false);
     publishPins();
     fgRef.current?.d3ReheatSimulation();
   }, [unpinTrigger, store, publishPins]);
@@ -236,13 +267,16 @@ export default function ForceGraphCanvas({
     triggersRef.current.pinTrigger = pinTrigger;
     if (!selectedNodeId) return;
     store.togglePin(selectedNodeId);
+    setReplayHeld(false);
     publishPins();
     fgRef.current?.d3ReheatSimulation();
   }, [pinTrigger, selectedNodeId, store, publishPins]);
 
   const handleNodeDragEnd = useCallback((node: GraphNode) => {
     store.pin(node);
+    setReplayHeld(false);
     publishPins();
+    fgRef.current?.d3ReheatSimulation();
   }, [store, publishPins]);
 
   const labelText = useCallback((node: GraphNode) => {
@@ -255,11 +289,13 @@ export default function ForceGraphCanvas({
     // Kapsule applies canvas dimensions asynchronously. Fit on the first actual
     // frame at the measured size, not the old 800x600 viewport or engine cooldown.
     const pixelRatio = window.devicePixelRatio || 1;
-    if (pendingFitRef.current && dims.width > 0 && dims.height > 0 &&
+    const ready = dims.width > 0 && dims.height > 0 &&
         Math.abs(ctx.canvas.width / pixelRatio - dims.width) < 2 &&
-        Math.abs(ctx.canvas.height / pixelRatio - dims.height) < 2 &&
+        Math.abs(ctx.canvas.height / pixelRatio - dims.height) < 2;
+    if (ready) camera.restore(fgRef.current);
+    if (ready && camera.pendingFit &&
         filteredData.nodes.every(node => Number.isFinite(node.x) && Number.isFinite(node.y))) {
-      pendingFitRef.current = false;
+      camera.pendingFit = false;
       fgRef.current?.zoomToFit?.(0, Math.min(60, dims.width * 0.12, dims.height * 0.12));
     }
     const priority = new Set(highlightNodeIds);
@@ -268,7 +304,7 @@ export default function ForceGraphCanvas({
     ctx.font = `${11 / Math.max(scale, 0.01)}px Inter, sans-serif`;
     labelIdsRef.current = visibleLabelIds(filteredData.nodes, scale,
       (node: GraphNode) => ctx.measureText(labelText(node)).width * scale, priority);
-  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims]);
+  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims, camera]);
 
   const fitGeometry = useCallback(() => {
     fgRef.current?.zoomToFit?.(0, Math.min(60, dims.width * 0.12, dims.height * 0.12));
@@ -276,21 +312,20 @@ export default function ForceGraphCanvas({
 
   const keepGeometryVisible = useCallback((ctx: CanvasRenderingContext2D, scale: number) => {
     const fg = fgRef.current, ratio = window.devicePixelRatio || 1;
-    if (!fg || !automaticFitRef.current || dims.width <= 0 || dims.height <= 0 ||
+    if (!fg || !camera.automaticFit || dims.width <= 0 || dims.height <= 0 ||
         Math.abs(ctx.canvas.width / ratio - dims.width) >= 2 ||
         Math.abs(ctx.canvas.height / ratio - dims.height) >= 2) return;
     if (!geometryFitsViewport(filteredData.nodes, dims.width, dims.height, scale,
         (x: number, y: number) => fg.graph2ScreenCoords(x, y))) fitGeometry();
-  }, [dims, filteredData.nodes, fitGeometry]);
+  }, [dims, filteredData.nodes, fitGeometry, camera]);
 
   const handleEngineStop = useCallback(() => {
-    if (automaticFitRef.current) fitGeometry();
-  }, [fitGeometry]);
+    if (camera.automaticFit) fitGeometry();
+  }, [fitGeometry, camera]);
 
   const stopAutomaticFit = useCallback(() => {
-    automaticFitRef.current = false;
-    pendingFitRef.current = false;
-  }, []);
+    camera.stop();
+  }, [camera]);
 
   const nodeCanvasObject = useCallback(
     (node: GraphNode, ctx: CanvasRenderingContext2D, globalScale: number) => {
@@ -385,9 +420,9 @@ export default function ForceGraphCanvas({
         width={dims.width}
         height={dims.height}
         backgroundColor="rgba(0,0,0,0)"
-        linkDirectionalArrowLength={directed ? 4 : 0}
+        linkDirectionalArrowLength={link => ((link as GraphLink).directed ?? directed) ? 4 : 0}
         linkDirectionalArrowRelPos={0.85}
-        warmupTicks={mode === "force" && !frozen ? 30 : 0}
+        warmupTicks={mode === "force" && !frozen && !replayHeld ? 30 : 0}
         onRenderFramePre={prepareLabels}
         onRenderFramePost={keepGeometryVisible}
         nodeVal={(node) => Math.pow((Number(node.size ?? 5) + 3) / 4, 2)}
@@ -405,7 +440,7 @@ export default function ForceGraphCanvas({
           text.textContent = String(node.name ?? node.label ?? node.id);
           return text;
         }}
-        cooldownTicks={mode === "force" && !frozen ? 160 : 0}
+        cooldownTicks={mode === "force" && !frozen && !replayHeld ? 160 : 0}
         onEngineStop={handleEngineStop}
         nodeId="id"
       />}

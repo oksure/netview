@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "When citing this development edition, identify the commit or deployment date as well as the source of the data."
+title: "NetView Lab: Interactive Network Exploration"
+type: software
+authors:
+  - family-names: Park
+    given-names: Hyunwoo
+url: "https://netview-lab.oksure.workers.dev"
+repository-code: "https://github.com/oksure/explore-networks"

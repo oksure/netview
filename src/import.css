@@ -1,0 +1,58 @@
+.importDialog .importHeader {
+  height: auto;
+  padding: 0 0 16px;
+  gap: 12px;
+  background: transparent;
+}
+.importDialog .importHeader h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 20px;
+}
+.importDialog .importHeader button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+.importDialog input:not([type=file]):not([type=checkbox]) {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #b8c9be;
+  border-radius: 4px;
+  background: white;
+}
+.importDialog .importFile {
+  min-width: 0;
+  margin: 18px 0;
+  padding: 10px 12px 12px;
+  border: 1px solid #cdd8d1;
+}
+.importDialog .importFile legend { padding: 0 5px; font-weight: 600; }
+.importDialog .importFile input[type=file] { width: calc(100% - 45px); }
+.importDialog .importFile > button { margin-left: 7px; vertical-align: middle; }
+.importDialog .importMappings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 12px;
+}
+.importDialog .importMappings label { min-width: 0; font-size: 12px; }
+.importDialog .importMappings select { display: block; width: 100%; margin-top: 4px; }
+.importDialog .importCount, .importDialog .importLimits { margin-top: 8px; font-size: 12px; color: #61736d; }
+.importDialog .importPreview { max-width: 100%; overflow: auto; margin-top: 8px; }
+.importDialog .importPreview table { min-width: 100%; width: max-content; max-width: 1100px; font-size: 12px; }
+.importDialog .importPreview caption { padding: 4px 0; text-align: left; color: #61736d; }
+.importDialog .importPreview th, .importDialog .importPreview td { max-width: 180px; vertical-align: top; white-space: pre-wrap; }
+.importDialog .importPreview small { display: block; font-weight: 400; }
+.importDialog .importDirected { display: flex; align-items: center; gap: 7px; margin: 16px 0; }
+.importDialog .importErrors { color: #a03232; padding-left: 20px; overflow-wrap: anywhere; }
+.importDialog .importActions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.importDialog .importActions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px; }
+@media (max-width: 520px) {
+  dialog.importDialog { padding: 16px; }
+  .importDialog .importMappings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
