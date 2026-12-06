@@ -495,9 +495,12 @@ def sc_share_link(page, vp):
   # Without the Worker's single-page fallback, serve the root page for the share address.
   root = args.url.rstrip("/") + "/"
   def share_document(r):
-    real = r.fetch()
-    # Only a plain static server answers 404 here; the Worker's own answer is what is tested.
-    r.fulfill(response=r.fetch(url=root) if real.status == 404 and "static" in args.share_fallback else real)
+    # Only a plain static server answers 404 here; the Worker's own answer is what is tested, so a
+    # real page goes on untouched (Firefox loses a navigation fulfilled from a fetched, compressed response).
+    if "static" in args.share_fallback and r.fetch().status == 404:
+      r.fulfill(response=r.fetch(url=root))
+    else:
+      r.continue_()
   page.route(re.compile(r"^https?://[^/]+/alice/[^/]+$"), share_document)
   page.goto(args.url.rstrip("/") + "/alice/paper-2026", wait_until="networkidle")
   banner = page.locator(".shareBanner")
