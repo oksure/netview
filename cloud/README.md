@@ -1,29 +1,28 @@
 # Optional Private Cloud
 
-This module is disabled by default. Nothing here provisions resources, changes
-the existing Worker configuration, accesses credentials, or deploys anything.
-The host application can continue to run without accounts or cloud storage.
+Accounts (GitHub or Google sign-in) and private project storage. The module is
+off by default: with `CLOUD_ENABLED` anything but `"true"`, `/api/cloud/status`
+returns `{enabled:false}`, every other cloud route returns 503 without touching
+D1 or R2, and the header shows no account menu. Nothing here provisions
+resources, accesses credentials, or deploys anything.
 
 ## Integration Contract
 
-The application integrates the following routes and component in
-`worker.js` and `src/App.jsx`. The hosted anonymous build excludes the
-cloud account UI. Build with `VITE_PRIVATE_PROJECTS=true npm run build`
-only after configuring a separate private deployment.
+`worker.js` routes `/api/cloud/*` to the subrouter before the generic `/api/*`
+404, never forwarding to a remote host:
 
 ```js
 import {handleCloud} from './cloud/worker.js';
-
-// Before the host Worker's generic /api/* 404, never forward to a remote host:
-if (path === '/api/cloud' || path.startsWith('/api/cloud/')) {
-  return handleCloud(request, env);
-}
+if (path.startsWith('/api/cloud/')) return handleCloud(request, env);
 ```
 
-```jsx
-import CloudMenu from '../cloud/CloudMenu.jsx';
+`src/App.jsx` always mounts the menu. It asks `/api/cloud/status` once and
+renders only when the answer is `enabled: true`, so one build serves both
+enabled and disabled deployments. A failed, missing or non-JSON status (static
+hosting, Vite dev server, foreign origin) keeps it hidden. Building with
+`VITE_PRIVATE_PROJECTS=false` removes the menu entirely as an extra off switch.
 
-// Render only when the optional cloud integration is enabled by the parent.
+```jsx
 <CloudMenu
   getSnapshot={() => ({graph, view})}
   onRestore={({graph, view}) => restoreSession(graph, view)}
@@ -34,65 +33,111 @@ import CloudMenu from '../cloud/CloudMenu.jsx';
 the force renderer's mutable graph objects. `onRestore` must atomically replace
 the graph and view using the same restore path as local sessions. It is called
 only after `parseSession` has validated and rebuilt the downloaded data.
-`stringifySession(graph, view)` validates uploads. No `session.js` changes or
-duplicate validator are needed. The shared module is browser-only; the Worker
-stores bounded opaque JSON and never renders or executes it.
+`stringifySession(graph, view)` validates uploads. The Worker stores bounded
+opaque JSON and never renders or executes it.
 
-The menu uses its own native modal dialog and a separate GitHub sign-in popup.
-The opener accepts only messages from that exact window and its own origin,
+The menu uses a native modal dialog styled with the shared `src/components/ui`
+Button and Input. Signed out, it shows one button per provider that `/status`
+lists ("GitHub로 로그인", "Google로 로그인"). Sign-in opens a popup in the click
+gesture and sends it to the provider's authorization page. The opener accepts
+only `netview-cloud-auth` messages from that exact window and its own origin,
 then refetches session state; it never accepts account data from a message.
-Popup blocking is reported. If opener isolation or a closed popup prevents the
-notification, the user can press Refresh after sign-in. A configured host using
-COOP must account for the popup flow (`same-origin-allow-popups` where suitable);
-do not weaken unrelated application isolation without review.
+Because a provider page with opener isolation (COOP) can sever the popup's
+opener, the menu also refetches status when the main window regains focus
+after a sign-in started. Popup blocking is reported. Refresh is always
+available. If the host ever sets COOP itself, use `same-origin-allow-popups`.
 
-## Required Deployment Prerequisites
+## Shared Database And Bucket
 
-All of these are required before enabling the feature. They are intentionally
-not supplied or created by this work:
+- **D1:** the service's existing database `netview-lab-usage`, bound as `DB`.
+  The module reads and writes only its own `cloud_*` tables and never the
+  inference tables (`ai_daily_usage`, `ai_client_usage`) or credentials. The
+  tables come from `migrations/0005_cloud_accounts.sql` (also in `schema.sql`
+  for fresh databases). Apply it once, as one transactional batch, before
+  enabling. It only creates tables, indexes and triggers. D1 must support
+  transactional `batch`, foreign keys, STRICT tables, triggers, and
+  `INSERT`/`UPDATE`/`DELETE ... RETURNING`.
+- **R2:** a dedicated private bucket `netview-cloud`, bound as `CLOUD_BUCKET`
+  in `wrangler.jsonc`. Keep public `r2.dev` access disabled, attach no public
+  custom domain, and do not expose it through another Worker. Do not configure
+  lifecycle rules that delete live objects. There are no object URLs, presigned
+  links, share tokens, or public retrieval routes. Because the binding is in
+  `wrangler.jsonc`, the bucket must exist before the next deploy.
 
-1. A native Cloudflare Worker serving the app over one canonical HTTPS origin,
-   with `/api/cloud/*` routed to the subrouter before static assets. Static-only
-   hosting does not support accounts. Do not route these APIs through a public
-   cache, another app, or a Vercel function.
-2. A **dedicated GitHub OAuth App** for this feature, with its homepage at the
-   canonical app origin and its authorization callback exactly
-   `https://YOUR-HOST/api/cloud/oauth/callback`. Do not reuse the previous
-   application's OAuth client or secrets. GitHub must support S256 PKCE and
-   return a Bearer token with no granted scopes for this dedicated app. A token
-   that reports any scope, an invalid identity, a redirect, or an invalid state
-   fails closed; there is no less-protected fallback. No repo/email scope is
-   requested. Only the public GitHub numeric ID and login are used.
-3. A **new dedicated D1 database**, bound as `CLOUD_DB`, with
-   `cloud/migrations/0001_private_cloud.sql` applied before enablement. Do not
-   apply it to the existing inference `DB` or any previous application's DB.
-   D1 must support transactional `batch`, foreign keys, STRICT tables, triggers,
-   and `INSERT`/`UPDATE`/`DELETE ... RETURNING`. The migration is idempotent for
-   a fresh module installation; it is not a migration from any other app.
-4. A **dedicated private R2 bucket**, bound as `CLOUD_BUCKET`, with public
-   `r2.dev` access disabled, no public custom domain, and no public bucket
-   exposure through another Worker. Restrict other writers to this module;
-   do not configure lifecycle rules that delete live objects. There are no
-   object URLs, presigned links, share tokens, or public retrieval routes.
-5. Explicit Worker variables `CLOUD_ENABLED="true"`, `CLOUD_ORIGIN` (exact
-   HTTPS origin without a trailing slash/path), and `CLOUD_GITHUB_CLIENT_ID`.
-   Provision `CLOUD_GITHUB_CLIENT_SECRET` as a Worker **secret**, not source,
-   frontend variables, a committed file, or an asset. The DB and bucket names
-   and IDs are deployment-specific and belong in parent-owned configuration.
-6. Separate preview/test bindings and OAuth app configuration if previews are
-   enabled; otherwise leave cloud disabled there. Do not share production
-   cookies or storage with previews. Existing inference credentials/bindings
-   are unrelated and must remain unchanged.
+## Accounts And Identity
 
-Missing configuration makes `/status` return `{enabled:false}` and other
-cloud operations return 503. Missing migration or broken bindings returns 503,
-not an anonymous/public storage mode. There is no OAuth provider or database
-fallback. Secret/binding checks cannot prove a bucket is private: the operator
-must verify its access settings before enabling the feature.
+An account is keyed by `(provider, provider_subject)`, never by email:
 
-No live OAuth or Cloudflare acceptance test has been performed. The parent must
-verify the actual dedicated provider app, PKCE behavior, cookie/popup behavior,
-R2 privacy, and D1 bindings before enabling or shipping this optional feature.
+| Provider | Subject | Display name | Requested scope |
+| --- | --- | --- | --- |
+| GitHub | numeric user `id` | `login` | none (token must report no scope) |
+| Google | OpenID `sub` from the userinfo endpoint | `name` (may be empty) | `openid profile` |
+
+Each account gets a random internal `owner` UUID. Storage keys and session rows
+use that UUID, so a provider id never appears in an object key. The same
+subject at two providers is two separate accounts; accounts are not linked.
+Display names are stripped of control, zero-width and bidi override characters
+and bounded to 100 characters. Email, profile picture and every other provider
+field are discarded. No provider token is stored; the temporary access token
+exists only during the callback request.
+
+GitHub fails closed on a token that reports any scope. Google fails closed on
+any granted scope beyond `openid` and `profile` (Google reports `profile` as
+`https://www.googleapis.com/auth/userinfo.profile`), so an email scope also
+fails. Both use PKCE S256 and a one-use, hashed, cookie-bound state that is
+recorded with its provider, so a state started for one provider cannot be
+consumed at the other's callback. A provider error (for example cancelled
+consent) consumes the state and never reaches the token endpoint.
+
+## Configuration
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `CLOUD_ENABLED` | var | `"true"` to enable; committed as `"false"` |
+| `CLOUD_ORIGIN` | var | `https://netview.hwpark.net` (exact HTTPS origin, no slash) |
+| `CLOUD_GITHUB_CLIENT_ID` | secret | GitHub OAuth App client ID (set with `wrangler secret put`, not committed) |
+| `CLOUD_GITHUB_CLIENT_SECRET` | **secret** | GitHub OAuth App client secret |
+| `NETVIEW_GOOGLE_CLIENT_ID` | secret | Google OAuth web client ID (set with `wrangler secret put`, not committed) |
+| `NETVIEW_GOOGLE_CLIENT_SECRET` | **secret** | Google OAuth client secret |
+| `DB` | D1 binding | `netview-lab-usage` (shared) |
+| `CLOUD_BUCKET` | R2 binding | `netview-cloud` |
+
+A provider is offered only when its client ID and a secret of at least 20
+characters are both present; `/status` lists the available providers. With no
+provider configured the module reports `enabled:false`. Secrets go in Worker
+secrets only, never source, frontend variables, committed files or assets.
+
+Fixed callback URLs, which must be registered exactly at each provider:
+
+- `https://netview.hwpark.net/api/cloud/oauth/github/callback`
+- `https://netview.hwpark.net/api/cloud/oauth/google/callback`
+
+Use a dedicated GitHub OAuth App (homepage `https://netview.hwpark.net`) for this
+feature; do not reuse another application's client. On `*.workers.dev` and any
+other host the origin does not match `CLOUD_ORIGIN`, so every cloud route except
+the disabled status answers 403 and the menu stays hidden. Do not enable cloud
+on previews unless they have their own origin, OAuth clients and storage.
+
+Secret/binding checks cannot prove a bucket is private: the operator must verify
+its access settings before enabling the feature. No live OAuth or Cloudflare
+acceptance test has been performed; verify the real provider apps, PKCE,
+cookie/popup behavior, R2 privacy and the D1 migration before enabling.
+
+## Enabling (operator steps)
+
+1. Check that the shared D1 has no older `cloud_*` tables (the migration keeps an
+   existing table as it is):
+   `npx wrangler d1 execute netview-lab-usage --remote --command "SELECT name FROM sqlite_schema WHERE name LIKE 'cloud%'"`
+2. Apply the migration:
+   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0005_cloud_accounts.sql`
+3. Create the private bucket before any deploy: `npx wrangler r2 bucket create netview-cloud`,
+   then confirm public access stays disabled.
+4. Register the GitHub OAuth App and set its client ID with `wrangler secret put CLOUD_GITHUB_CLIENT_ID`.
+5. Set the secrets: `npx wrangler secret put CLOUD_GITHUB_CLIENT_SECRET` and
+   `npx wrangler secret put NETVIEW_GOOGLE_CLIENT_SECRET`.
+6. Deploy with `CLOUD_ENABLED` still `"false"` and confirm `/api/cloud/status`
+   returns `enabled:false`. Then set `"CLOUD_ENABLED": "true"`, deploy, and
+   sign in once with each provider.
 
 ## API And Limits
 
@@ -102,9 +147,9 @@ There is no CORS opt-in. Owner IDs and storage keys never come from the client.
 
 | Method | Path under `/api/cloud` | Result |
 | --- | --- | --- |
-| GET | `/status` | Enabled state and current login, or signed-out state |
-| POST | `/oauth/start` | Dedicated GitHub authorization URL and state cookie |
-| GET | `/oauth/callback` | Consume state, exchange code, set session, close popup |
+| GET | `/status` | Enabled state, available providers, current account or signed-out state |
+| POST | `/oauth/:provider/start` | Provider authorization URL and state cookie (`github`, `google`) |
+| GET | `/oauth/:provider/callback` | Consume state, exchange code, set session, close popup (HTML) |
 | POST | `/logout` | Revoke this session and clear its cookie |
 | GET | `/projects` | Only this owner's bounded project metadata |
 | POST | `/projects` | Save `{name, snapshot}` as a new immutable private project |
@@ -112,33 +157,40 @@ There is no CORS opt-in. Owner IDs and storage keys never come from the client.
 | DELETE | `/projects/:id` | Delete this owner's R2 object, then metadata |
 | DELETE | `/account` | Delete this owner's objects, metadata, account and sessions |
 
+`/status` answers `{enabled, providers, account, limits}`, where `account` is
+`null` or `{provider, name, deleting}`. Callback pages are fixed Korean text with
+a nonce CSP; their status code and a `data-result` code (`ok`, `oauth_denied`,
+`invalid_oauth_state`, `identity_unavailable`, `provider_unavailable`,
+`cloud_unavailable`) never echo request or provider text.
+
 - At most **3 projects and 50,000,000 bytes per account**. Pending saves count.
 - A snapshot is at most **12 MiB**, matching the shared session contract. Thus
   three currently supported snapshots may total less than the account cap.
 - Names are limited to 100 characters. No overwrite route: delete an old
   project and save a new one. The dialog confirms destructive actions.
-- At most **30 save reservations per GitHub identity per UTC day**. Failed/ambiguous
-  saves and quota rejections consume attempts. Deleting a project does not
-  reset attempts, nor does deleting and recreating an account. A separate
-  anti-abuse row stores only a SHA-256 digest of the day and numeric identity,
-  the day, and the counter. Account deletion retains this minimal counter for
-  the current day, not the login or project metadata. Expired counters are
-  purged on the next sign-in start or save; absent traffic, physically removing
-  expired rows requires operator maintenance. This is not a global billing cap.
+- At most **30 save reservations per provider identity per UTC day**.
+  Failed/ambiguous saves and quota rejections consume attempts. Deleting a
+  project does not reset attempts, nor does deleting and recreating an account.
+  A separate anti-abuse row stores only a SHA-256 digest of the day, provider
+  and subject, the day, and the counter. Account deletion retains this minimal
+  counter for the current day, not the display name or project metadata.
+  Expired counters are purged on the next sign-in start or save; absent
+  traffic, physically removing expired rows requires operator maintenance.
+  This is not a global billing cap.
 - OAuth states expire in **5 minutes**, are one-use, browser-cookie-bound,
-  stored hashed, and limited to 100 outstanding flows globally. PKCE binds the
-  exchange. Session tokens are opaque random 256-bit values stored only as
-  SHA-256 hashes, valid for **1 hour**, with at most 5 sessions per account.
+  provider-bound, stored hashed, and limited to 100 outstanding flows globally.
+  PKCE binds the exchange. Session tokens are opaque random 256-bit values
+  stored only as SHA-256 hashes, valid for **1 hour**, with at most 5 sessions
+  per account.
 - Cookies are host-only `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, and
-  `Path=/`. Lax permits GitHub's top-level callback navigation. Writes still
-  require exact-origin checks. No persistent provider access token is stored;
-  the temporary token exists only during the callback request.
+  `Path=/`. Lax permits the provider's top-level callback navigation. Writes
+  still require exact-origin checks.
 
 Saving transmits the snapshot to the operator's private Cloudflare storage.
 This is not end-to-end encryption, and the operator can read saved data.
-GitHub receives the OAuth request, not graph data. Account deletion does not
-delete the user's GitHub account or revoke GitHub's OAuth App authorization;
-the user can remove that authorization in GitHub settings separately.
+The provider receives the OAuth request, not graph data. Account deletion does
+not delete the user's GitHub or Google account or revoke the app's
+authorization there; the user can remove it in the provider's settings.
 
 ## Failure And Recovery Contract
 
@@ -155,8 +207,8 @@ favors bounded, recoverable reservations over optimistic rollback:
 - Account deletion first marks the account deleting. Reads and saves then fail
   closed. All project rows and sessions are retained until **every** R2 delete
   succeeds; the final metadata/session/account removal uses one D1 batch.
-  Partial failure displays Retry account deletion. Already-deleted R2 objects
-  can be deleted again safely; another owner's objects are never listed/deleted.
+  Partial failure displays a retry button. Already-deleted R2 objects can be
+  deleted again safely; another owner's objects are never listed/deleted.
 - A mutation lock has **no automatic expiry**. If the Worker is terminated
   mid-mutation, or lock release fails, writes/deletion remain blocked rather
   than risking a late R2 put after account deletion. Reads of ready projects
@@ -170,16 +222,14 @@ keys, retain ambiguous reservations, reconcile any incomplete objects, then
 clear only its mutation lock. Re-enable and use the normal authenticated delete
 or account-delete flow. Never blindly expire locks, bulk-delete the bucket,
 remove reservations first, or use recovery to bypass ownership checks.
-The module provides no public/admin recovery endpoint. Deployment operators
-must own this runbook before enabling the feature.
+The module provides no public/admin recovery endpoint.
 
 The 3-project/byte limits are per account, not per deployment. There is no
 global storage/billing cap, allowlist, or scheduler. Disabling the feature does
-not purge retained private objects. The parent/operator must separately decide
-deployment-level abuse controls, monitoring, backup retention, and whether the
-manual interrupted-lock recovery requirement is acceptable. If not, keep
-cloud disabled; stronger automatic recovery requires a reviewed coordinator
-design, not expiring this lock.
+not purge retained private objects. The operator must separately decide
+deployment-level abuse controls, monitoring and backup retention, and whether
+the manual interrupted-lock recovery requirement is acceptable. If not, keep
+cloud disabled.
 
 ## Offline Verification
 
@@ -189,10 +239,15 @@ With the repository's installed dependencies and Node 24:
 netless node --test cloud/tests/*.test.mjs
 ```
 
-The tests use in-memory SQLite as a D1 adapter, an in-memory R2 fake, and fixed
-OAuth fixtures with intercepted fetch. No external requests, credentials,
-Cloudflare/Vercel changes, provider-app creation, or deployment are performed.
-Tests cover private ownership/deletion, state replay/expiry/PKCE, secure cookies,
-quota reservations, concurrent mutations, write limits, partial R2/D1 failures,
-account-delete retry, request bounds, and shared snapshot validation on download.
-They do not establish live Worker/provider acceptance or visual browser QA.
+The tests use in-memory SQLite (loaded from `schema.sql`) as a D1 adapter, an
+in-memory R2 fake, and fixed GitHub and Google OAuth fixtures with intercepted
+fetch. No external requests, credentials, Cloudflare changes, provider-app
+creation, or deployment are performed. They cover the disabled default and the
+committed config, per-provider availability, start/callback for both providers,
+state mismatch and cross-provider state, PKCE verifier binding, provider errors,
+token/identity failures, identity keying and display-name bounds, private
+ownership/deletion, quota reservations, concurrent mutations, write limits,
+partial R2/D1 failures, account-delete retry and request bounds.
+`tests/worker.test.mjs` checks that migration 0005 applies on top of the live
+database's 0002 to 0004 state without touching its rows and matches `schema.sql`.
+None of this establishes live Worker/provider acceptance or visual browser QA.
