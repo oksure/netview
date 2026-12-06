@@ -27,7 +27,7 @@
     }
   ],
   "vars": {
-    "CLOUD_ENABLED": "false",
+    "CLOUD_ENABLED": "true",
     "CLOUD_ORIGIN": "https://netview.hwpark.net"
   }
 }
