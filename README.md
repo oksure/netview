@@ -49,3 +49,7 @@ For a deployed QA run, install Python Playwright and Edge; run `python3 tests/br
 Keyboard: `Ctrl K` or `⌘K` opens search and commands, `/` focuses the node list, `F` fits the graph, `L` toggles labels, `P` pins the selected node and `[` goes back. The interface follows the system light or dark setting until a theme is chosen in the header.
 
 Fonts are bundled from npm and served from the same origin: Pretendard 1.3.9 and JetBrains Mono 5.3.0, both under the SIL Open Font License 1.1.
+
+## License
+
+The code is released under the MIT License (see `LICENSE`). Example datasets keep their own terms, listed in DATASETS.md (served as `/dataset-notices.txt`).
