@@ -20,10 +20,18 @@ if (path.startsWith('/api/cloud/')) return handleCloud(request, env);
 renders only when the answer is `enabled: true`, so one build serves both
 enabled and disabled deployments. A failed, missing or non-JSON status (static
 hosting, Vite dev server, foreign origin) keeps it hidden. Building with
-`VITE_PRIVATE_PROJECTS=false` removes the menu entirely as an extra off switch.
+`VITE_PRIVATE_PROJECTS=false` removes the menu and every cloud request as an
+extra off switch.
+
+The session state (status, sign-in popup, listeners) lives in a hook owned by the
+app shell, so it survives the workspace remounting on a dataset switch; the menu
+itself only renders it:
 
 ```jsx
+const cloud = useCloudSession({enabled: import.meta.env.VITE_PRIVATE_PROJECTS !== 'false'});
+// ...inside the remounting workspace:
 <CloudMenu
+  session={cloud}
   getSnapshot={() => ({graph, view})}
   onRestore={({graph, view}) => restoreSession(graph, view)}
 />
@@ -102,7 +110,8 @@ consent) consumes the state and never reaches the token endpoint.
 
 | Name | Kind | Value |
 | --- | --- | --- |
-| `CLOUD_ENABLED` | var | `"true"` to enable; committed as `"false"` |
+| `CLOUD_ENABLED` | var | `"true"` to enable |
+| `NETVIEW_CLIENT_SALT` | **secret** | 32+ random characters, shared with the AI cap; keys the per-client sign-in limit. Without it, a sign-in that carries `CF-Connecting-IP` fails closed |
 | `CLOUD_ORIGIN` | var | `https://netview.hwpark.net` (exact HTTPS origin, no slash) |
 | `CLOUD_GITHUB_CLIENT_ID` | secret | GitHub OAuth App client ID (set with `wrangler secret put`, not committed) |
 | `CLOUD_GITHUB_CLIENT_SECRET` | **secret** | GitHub OAuth App client secret |
@@ -143,7 +152,8 @@ cookie/popup behavior, R2 privacy and the D1 migration before enabling.
    `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0006_cloud_identities.sql`
 3. Create the private bucket before any deploy: `npx wrangler r2 bucket create netview`,
    then confirm public access stays disabled.
-4. Register the GitHub OAuth App with the github callback above, then set
+4. Make sure `NETVIEW_CLIENT_SALT` is set (`npx wrangler secret list`); sign-in
+   starts fail closed without it. Register the GitHub OAuth App with the github callback above, then set
    `npx wrangler secret put CLOUD_GITHUB_CLIENT_ID` and
    `npx wrangler secret put CLOUD_GITHUB_CLIENT_SECRET`.
 5. Register a Google OAuth web client (scopes `openid profile` only) with the
@@ -198,7 +208,7 @@ a nonce CSP; their status code and a `data-result` code (`ok`, `linked`, `identi
   This is not a global billing cap.
 - OAuth states expire in **5 minutes**, are one-use, browser-cookie-bound,
   provider-bound, stored hashed, and limited to 1,000 outstanding flows globally
-  and 5 per client. The client key is a keyed hash of the IPv4 address or IPv6 /64
+  and 30 per client (a classroom behind one NAT address shares that budget). The client key is a keyed hash of the IPv4 address or IPv6 /64
   under `NETVIEW_CLIENT_SALT`; without that secret, sign-in fails closed.
   PKCE binds the exchange. Session tokens are opaque random 256-bit values
   stored only as SHA-256 hashes, valid for **1 hour**, with at most 5 sessions

@@ -4,7 +4,7 @@
 import {clientPrefix} from '../client-prefix.js';
 
 export const LIMITS = Object.freeze({projects: 3, bytes: 50_000_000, projectBytes: 12 * 1024 * 1024, writesPerDay: 30,
-  pendingFlows: 1000, pendingPerClient: 5});
+  pendingFlows: 1000, pendingPerClient: 30});
 const PREFIX = '/api/cloud';
 const SESSION = '__Host-netview-cloud';
 const OAUTH = '__Host-netview-oauth';

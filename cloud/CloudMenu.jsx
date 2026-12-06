@@ -19,7 +19,7 @@ const MARKS = {github: GitHubMark, google: GoogleMark};
 
 // Session state lives in the app shell, outside the workspace that remounts on every
 // dataset switch, so the status fetch, the sign-in popup and its listeners survive it.
-export function useCloudSession() {
+export function useCloudSession({enabled = true} = {}) {
   const [status, setStatus] = useState(null), [projects, setProjects] = useState([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const popup = useRef(null), locked = useRef(false), alive = useRef(false), pending = useRef(false);
@@ -56,6 +56,8 @@ export function useCloudSession() {
   }
 
   useEffect(() => {
+    // Builds with private projects switched off make no cloud request at all.
+    if (!enabled) return undefined;
     alive.current = true;
     // A disabled, missing or foreign API leaves the menu hidden; no error is shown.
     void (async () => { try { await refresh(); } catch { /* stays hidden */ } })();
@@ -82,7 +84,7 @@ export function useCloudSession() {
       window.removeEventListener('focus', focused);
       popup.current?.close();
     };
-  }, []);
+  }, [enabled]);
 
   function signIn(provider, link = false) {
     if (locked.current) return;

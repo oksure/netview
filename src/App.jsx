@@ -257,7 +257,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  </div></TooltipProvider>
 }
 function App(){
- const theme=useTheme(),cloud=useCloudSession()
+ const theme=useTheme(),cloud=useCloudSession({enabled:import.meta.env.VITE_PRIVATE_PROJECTS!=='false'})
  const [seed]=useState(()=>sampleView(window.location.hash,catalog))
  const [key,select]=useState(seed?.key??'lesmis'),[local,setLocal]=useState(null),[open,show]=useState(false),[revision,bump]=useState(0),[restore,setRestore]=useState(seed?.view??{})
  const entry=catalog.find(c=>c.key===key),g=entry?.graph??local

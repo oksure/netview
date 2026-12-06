@@ -602,11 +602,11 @@ test('repeated logins retain at most five hashed sessions, and an account-scoped
   assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?').get(owner).total, 5);
 });
 
-test('one client cannot hold more than five pending sign-ins, and the key needs the salt', async t => {
+test('one client cannot hold more than its pending sign-in share, and the key needs the salt', async t => {
   const {env, db, request} = await setup(t);
   const salted = {...env, NETVIEW_CLIENT_SALT: 'offline-salt-0123456789abcdef0123456789'};
   const from = (ip, e = salted) => handleCloud(request('/oauth/github/start', {method: 'POST', user: null, headers: {'CF-Connecting-IP': ip}}), e);
-  for (let index = 0; index < 5; index++) await expect(await from('203.0.113.9'), 200);
+  for (let index = 0; index < LIMITS.pendingPerClient; index++) await expect(await from('203.0.113.9'), 200);
   await expect(await from('203.0.113.9'), 429, 'sign_in_busy');
   await expect(await from('2001:db8:1:2::5'), 200);
   await expect(await from('2001:db8:1:2::6'), 200);
@@ -615,7 +615,7 @@ test('one client cannot hold more than five pending sign-ins, and the key needs 
   for (const client of clients) assert.match(client, /^[0-9a-f]{64}$/);
   assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM cloud_oauth').all()), /203\.0\.113|2001:db8/);
   await expect(await from('198.51.100.7', env), 503, 'sign_in_unavailable');
-  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_oauth').get().total, 7);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_oauth').get().total, LIMITS.pendingPerClient + 2);
 });
 
 test('OAuth pending states are bounded and logout/expiry revoke opaque sessions', async t => {
