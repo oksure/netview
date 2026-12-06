@@ -2,7 +2,7 @@
 
 Development edition of NetView. Open two CSV files in the browser, focus a node, follow its connections and ask a question about the selection.
 
-**Demo:** https://netview-lab.oksure.workers.dev
+**Demo:** https://netview.hwpark.net
 
 ## Try it
 
@@ -18,9 +18,9 @@ Files stay in memory unless you explicitly save. The session menu offers one bro
 
 ## 수업에서 바로 써보기
 
-1. [합성 인용망](https://netview-lab.oksure.workers.dev/#sample=citations&node=p17&scope=ego)에서 **“이 논문을 인용한 논문 중 2020년 이후 것은?”**이라고 묻는다. 방향, 기준 연도, 상대 노드의 출판연도와 근거 행을 확인한다. 연도 없는 데이터는 추정하지 않는다.
+1. [합성 인용망](https://netview.hwpark.net/#sample=citations&node=p17&scope=ego)에서 **“이 논문을 인용한 논문 중 2020년 이후 것은?”**이라고 묻는다. 방향, 기준 연도, 상대 노드의 출판연도와 근거 행을 확인한다. 연도 없는 데이터는 추정하지 않는다.
 2. **세션 → 현재 세션 저장**을 누른 뒤 다른 예제를 연다. 다시 불러와 **AI 없이 다시 계산**하면 같은 자료에서 답을 검산할 수 있다. 민감한 파일은 **AI 허용**을 끄고 탐색한다.
-3. [합성 공급망](https://netview-lab.oksure.workers.dev/#sample=supply&node=atlas&scope=ego)에서 **두 기업 비교**를 연다. 상류 1단계에서 보이는 공통 공급처와 두 단계까지 포함했을 때 새로 드러나는 공통 공급처의 경로를 대조한다. 이것은 생산 중단이나 손실액 예측이 아니다.
+3. [합성 공급망](https://netview.hwpark.net/#sample=supply&node=atlas&scope=ego)에서 **두 기업 비교**를 연다. 상류 1단계에서 보이는 공통 공급처와 두 단계까지 포함했을 때 새로 드러나는 공통 공급처의 경로를 대조한다. 이것은 생산 중단이나 손실액 예측이 아니다.
 
 Private cloud accounts and cross-device storage are optional, separately configured features; they are not enabled on the anonymous development deployment. See [operator notes](cloud/README.md). The local file, display and replay flows do not depend on OAuth or R2.
 
