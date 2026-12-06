@@ -51,10 +51,24 @@ export async function deleteCloud(id) {
   return cloudRequest(`/projects/${id}`, {method: 'DELETE'});
 }
 
-export function authorizationUrl(value) {
+// The only places a sign-in popup may be sent, per provider.
+const AUTHORIZE = Object.freeze({
+  github: 'https://github.com/login/oauth/authorize',
+  google: 'https://accounts.google.com/o/oauth2/v2/auth',
+});
+export const PROVIDER_NAMES = Object.freeze(Object.keys(AUTHORIZE));
+
+export function authorizationUrl(value, provider) {
   const url = new URL(value);
-  if (url.origin !== 'https://github.com' || url.pathname !== '/login/oauth/authorize' || url.username || url.password || url.hash) {
+  if (!Object.hasOwn(AUTHORIZE, provider) || `${url.origin}${url.pathname}` !== AUTHORIZE[provider] ||
+      url.username || url.password || url.hash) {
     throw new Error('Invalid authorization destination.');
   }
   return url.href;
+}
+
+export async function startSignIn(provider) {
+  if (!PROVIDER_NAMES.includes(provider)) throw new Error('Unknown provider.');
+  const result = await (await cloudRequest(`/oauth/${provider}/start`, {method: 'POST'})).json();
+  return authorizationUrl(result.url, provider);
 }

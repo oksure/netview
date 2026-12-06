@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {cloudConfigured, handleCloud, LIMITS} from '../worker.js';
+import {cloudConfigured, cloudProviders, handleCloud, LIMITS} from '../worker.js';
 
-const schema = await readFile(new URL('../migrations/0001_private_cloud.sql', import.meta.url), 'utf8');
+// The cloud tables live in the shared service D1, next to the inference tables.
+const schema = await readFile(new URL('../../schema.sql', import.meta.url), 'utf8');
+const wrangler = JSON.parse(await readFile(new URL('../../wrangler.jsonc', import.meta.url), 'utf8'));
 const ORIGIN = 'https://example.invalid';
 const SESSION = '__Host-netview-cloud';
 const OAUTH = '__Host-netview-oauth';
+const GOOGLE_SCOPE = 'openid https://www.googleapis.com/auth/userinfo.profile';
 const timestamp = () => Math.floor(Date.now() / 1000);
 const digest = async value => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))).toString('base64url');
 const snapshot = {format: 'netview-session', version: 1,
@@ -38,8 +41,10 @@ async function setup(t) {
       catch (error) { db.exec('ROLLBACK'); throw error; }
     },
   };
-  const env = {CLOUD_ENABLED: 'true', CLOUD_ORIGIN: ORIGIN, CLOUD_GITHUB_CLIENT_ID: 'test-client',
-    CLOUD_GITHUB_CLIENT_SECRET: 'offline-fake-client-secret', CLOUD_DB: binding, CLOUD_BUCKET: {
+  const env = {CLOUD_ENABLED: 'true', CLOUD_ORIGIN: ORIGIN,
+    CLOUD_GITHUB_CLIENT_ID: 'test-github-client', CLOUD_GITHUB_CLIENT_SECRET: 'offline-fake-github-secret',
+    NETVIEW_GOOGLE_CLIENT_ID: '000-offline.apps.googleusercontent.com', NETVIEW_GOOGLE_CLIENT_SECRET: 'offline-fake-google-secret',
+    DB: binding, CLOUD_BUCKET: {
       async put(key, body) { calls.push(['put', key]); objects.set(key, body); return {key, size: Buffer.byteLength(body)}; },
       async get(key) { calls.push(['get', key]); const body = objects.get(key); return body === undefined ? null : {
         size: Buffer.byteLength(body), body: new Response(body).body,
@@ -47,10 +52,11 @@ async function setup(t) {
       async delete(key) { calls.push(['delete', key]); objects.delete(key); },
     }};
   const tokens = {alice: 'A'.repeat(43), bob: 'B'.repeat(43)};
+  const owners = {alice: crypto.randomUUID(), bob: crypto.randomUUID()};
   for (const [index, login] of ['alice', 'bob'].entries()) {
-    const owner = String(index + 1);
-    db.prepare('INSERT INTO cloud_accounts (owner, login) VALUES (?, ?)').run(owner, login);
-    db.prepare('INSERT INTO cloud_sessions VALUES (?, ?, ?)').run(await digest(tokens[login]), owner, timestamp() + 3600);
+    db.prepare("INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, 'github', ?, ?)")
+      .run(owners[login], String(index + 1), login);
+    db.prepare('INSERT INTO cloud_sessions VALUES (?, ?, ?)').run(await digest(tokens[login]), owners[login], timestamp() + 3600);
   }
   function request(path, {method = 'GET', user = 'alice', body, headers = {}, raw} = {}) {
     return new Request(`${ORIGIN}/api/cloud${path}`, {method, headers: {
@@ -60,7 +66,8 @@ async function setup(t) {
   }
   const call = (path, options) => handleCloud(request(path, options), env);
   const save = (user = 'alice', name = 'Private') => call('/projects', {method: 'POST', user, body: {name, snapshot}});
-  return {db, env, objects, calls, tokens, request, call, save, intercept: fn => { intercept = fn; }};
+  const count = (sql, ...values) => db.prepare(sql).get(...values).total;
+  return {db, env, objects, calls, tokens, owners, request, call, save, count, intercept: fn => { intercept = fn; }};
 }
 
 async function expect(result, status, error) {
@@ -71,19 +78,72 @@ async function expect(result, status, error) {
   return body;
 }
 
-test('explicit enable, dedicated bindings, HTTPS origin and credentials are all required', async t => {
+// OAuth callbacks land in the sign-in popup, so they answer with a small HTML page.
+async function expectPage(result, status, outcome) {
+  assert.equal(result.status, status);
+  assert.match(result.headers.get('Content-Type'), /^text\/html/);
+  assert.match(result.headers.get('Cache-Control'), /no-store/);
+  assert.match(result.headers.get('Content-Security-Policy'), /default-src 'none'; script-src 'nonce-/);
+  const html = await result.text();
+  assert.equal(html.match(/data-result="([a-z_]+)"/)[1], outcome);
+  assert.match(html, /postMessage\(\{type:'netview-cloud-auth',ok:(true|false)\},"https:\/\/example\.invalid"\)/);
+  assert.match(html, outcome === 'ok' ? /ok:true/ : /ok:false/);
+  return html;
+}
+
+test('disabled by default: the committed config without secrets reports enabled:false and touches nothing', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('disabled cloud must not fetch'));
+  assert.notEqual(wrangler.vars.CLOUD_ENABLED, 'true');
+  const forbidden = () => { throw new Error('disabled cloud must not read D1 or R2'); };
+  const deployed = {...wrangler.vars, get DB() { return forbidden(); }, get CLOUD_BUCKET() { return forbidden(); }};
+  for (const env of [deployed, {}, {...wrangler.vars, CLOUD_ENABLED: undefined}]) {
+    assert.equal(cloudConfigured(env), false);
+    const status = await handleCloud(new Request('https://netview.hwpark.net/api/cloud/status'), env);
+    assert.deepEqual(await expect(status, 200), {enabled: false, error: 'cloud_disabled'});
+    for (const [path, method] of [['/oauth/github/start', 'POST'], ['/oauth/google/start', 'POST'],
+      ['/oauth/google/callback?state=x&code=y', 'GET'], ['/projects', 'GET'], ['/account', 'DELETE']]) {
+      await expect(await handleCloud(new Request(`https://netview.hwpark.net/api/cloud${path}`, {method}), env), 503, 'cloud_disabled');
+    }
+  }
+});
+
+test('explicit enable, shared DB, private bucket, HTTPS origin and at least one provider are all required', async t => {
   const {env, request, calls} = await setup(t);
   assert.equal(cloudConfigured(env), true);
-  for (const [key, value] of [['CLOUD_ENABLED', undefined], ['CLOUD_ENABLED', true], ['CLOUD_ORIGIN', 'http://example.invalid'],
-    ['CLOUD_ORIGIN', `${ORIGIN}/`], ['CLOUD_ORIGIN', `${ORIGIN}/evil`], ['CLOUD_GITHUB_CLIENT_SECRET', ''],
-    ['CLOUD_GITHUB_CLIENT_ID', ''], ['CLOUD_DB', undefined], ['CLOUD_BUCKET', undefined]]) {
+  assert.deepEqual(cloudProviders(env), ['github', 'google']);
+  for (const [key, value] of [['CLOUD_ENABLED', undefined], ['CLOUD_ENABLED', 'false'], ['CLOUD_ENABLED', true],
+    ['CLOUD_ORIGIN', 'http://example.invalid'], ['CLOUD_ORIGIN', `${ORIGIN}/`], ['CLOUD_ORIGIN', `${ORIGIN}/evil`],
+    ['DB', undefined], ['CLOUD_BUCKET', undefined]]) {
     const missing = {...env, [key]: value};
     assert.equal(cloudConfigured(missing), false, key);
     assert.equal((await expect(await handleCloud(request('/status'), missing), 200)).enabled, false);
     await expect(await handleCloud(request('/projects', {method: 'POST', body: {}}), missing), 503, 'cloud_disabled');
   }
+  const none = {...env, CLOUD_GITHUB_CLIENT_SECRET: '', NETVIEW_GOOGLE_CLIENT_ID: ''};
+  assert.deepEqual(cloudProviders(none), []);
+  assert.equal(cloudConfigured(none), false);
   assert.equal(calls.length, 0);
   await expect(await handleCloud(new Request(`${ORIGIN}/not-cloud`), env), 404, 'not_found');
+});
+
+test('a provider with missing credentials is not offered and cannot start or finish a sign-in', async t => {
+  const fixture = await setup(t), {env, db, count} = fixture;
+  const status = async e => (await expect(await handleCloud(fixture.request('/status', {user: null}), e), 200)).providers;
+  assert.deepEqual(await status(env), ['github', 'google']);
+  for (const [key, value, left] of [['NETVIEW_GOOGLE_CLIENT_SECRET', undefined, 'github'], ['NETVIEW_GOOGLE_CLIENT_SECRET', 'short', 'github'],
+    ['NETVIEW_GOOGLE_CLIENT_ID', 'bad id', 'github'], ['CLOUD_GITHUB_CLIENT_ID', '', 'google'], ['CLOUD_GITHUB_CLIENT_SECRET', undefined, 'google']]) {
+    const partial = {...env, [key]: value}, missing = left === 'github' ? 'google' : 'github';
+    assert.deepEqual(await status(partial), [left], key);
+    await expect(await handleCloud(fixture.request(`/oauth/${missing}/start`, {method: 'POST', user: null}), partial), 404, 'provider_unavailable');
+    assert.equal(count('SELECT COUNT(*) AS total FROM cloud_oauth'), 0);
+    await expectPage(await handleCloud(new Request(`${ORIGIN}/api/cloud/oauth/${missing}/callback?state=${'A'.repeat(43)}&code=x`), partial), 404, 'provider_unavailable');
+  }
+  for (const name of ['gitlab', 'constructor', 'hasownproperty']) {
+    await expect(await fixture.call(`/oauth/${name}/start`, {method: 'POST', user: null}), 404, 'provider_unavailable');
+  }
+  // Paths outside the provider route pattern, including the retired single-provider route, are not sign-in routes.
+  for (const path of ['/oauth/__proto__/start', '/oauth/start']) await expect(await fixture.call(path, {method: 'POST', user: null}), 401);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_oauth').get().total, 0);
 });
 
 test('authenticated same-origin owner checks apply to every private read/write', async t => {
@@ -91,21 +151,22 @@ test('authenticated same-origin owner checks apply to every private read/write',
   const {project} = await expect(await save(), 201);
   const before = calls.length;
   for (const [path, method] of [['/projects', 'GET'], [`/projects/${project.id}`, 'GET'], [`/projects/${project.id}`, 'DELETE'],
-    ['/projects', 'POST'], ['/account', 'DELETE'], ['/logout', 'POST'], ['/oauth/start', 'POST']]) {
+    ['/projects', 'POST'], ['/account', 'DELETE'], ['/logout', 'POST'], ['/oauth/github/start', 'POST'], ['/oauth/google/start', 'POST']]) {
     await expect(await call(path, {method, headers: {Origin: 'https://attacker.invalid'}}), 403, 'same_origin_required');
     await expect(await call(path, {method, headers: {'Sec-Fetch-Site': 'cross-site'}}), 403, 'same_origin_required');
     if (method !== 'GET') await expect(await call(path, {method, headers: {Origin: ''}}), 403, 'same_origin_required');
-    if (path !== '/oauth/start') await expect(await call(path, {method, user: null}), 401, 'sign_in_required');
+    if (!path.startsWith('/oauth/')) await expect(await call(path, {method, user: null}), 401, 'sign_in_required');
   }
   await expect(await handleCloud(new Request('https://wrong.invalid/api/cloud/status'), env), 403);
   await expect(await call('/status', {headers: {Cookie: `${SESSION}=${'A'.repeat(43)}; ${SESSION}=${'A'.repeat(43)}`}}), 200);
   assert.equal((await (await call('/status', {user: null})).json()).account, null);
+  assert.deepEqual((await expect(await call('/status'), 200)).account, {provider: 'github', name: 'alice', deleting: false});
   assert.equal(calls.length, before);
   assert.equal(new URL(request('/status').url).origin, ORIGIN);
 });
 
 test('private list/load/delete never accept a client owner, object key, or public URL', async t => {
-  const {call, save, objects, calls} = await setup(t);
+  const {call, save, objects, calls, owners} = await setup(t);
   const a = (await expect(await save(), 201)).project;
   const b = (await expect(await save('bob', 'Other private'), 201)).project;
   const alice = await expect(await call('/projects'), 200);
@@ -118,35 +179,35 @@ test('private list/load/delete never accept a client owner, object key, or publi
   const before = calls.length;
   for (const method of ['GET', 'DELETE']) await expect(await call(`/projects/${b.id}`, {method}), 404, 'project_not_found');
   await expect(await call('/projects/private%2F2%2Fkey'), 404);
-  await expect(await call('/projects', {method: 'POST', body: {name: 'x', snapshot, owner: '2'}}), 400);
+  await expect(await call('/projects', {method: 'POST', body: {name: 'x', snapshot, owner: owners.bob}}), 400);
   assert.equal(calls.length, before, 'no R2 operation for another owner');
   await expect(await call(`/projects/${a.id}`, {method: 'DELETE'}), 200);
-  assert.equal(objects.has(`private/1/${a.id}.json`), false);
-  assert.equal(objects.has(`private/2/${b.id}.json`), true);
+  assert.equal(objects.has(`private/${owners.alice}/${a.id}.json`), false);
+  assert.equal(objects.has(`private/${owners.bob}/${b.id}.json`), true);
 });
 
 test('three-project quota is atomic, immutable, and counts incomplete uploads', async t => {
-  const {save, call, db, env} = await setup(t);
+  const {save, call, db, env, owners, count} = await setup(t);
   for (let index = 0; index < 3; index++) await expect(await save(), 201);
   await expect(await save(), 409, 'storage_quota');
-  const rows = db.prepare('SELECT * FROM cloud_projects WHERE owner = ?').all('1');
+  const rows = db.prepare('SELECT * FROM cloud_projects WHERE owner = ?').all(owners.alice);
   assert.equal(rows.length, 3);
   assert.ok(rows.reduce((sum, row) => sum + row.bytes, 0) <= LIMITS.bytes);
-  assert.throws(() => db.prepare('INSERT INTO cloud_projects VALUES (?, ?, ?, ?, ?, ?)').run(crypto.randomUUID(), '1', 'overflow', 1, 'pending', timestamp()), /cloud_quota/);
-  assert.throws(() => db.prepare('UPDATE cloud_projects SET owner = ? WHERE id = ?').run('2', rows[0].id), /cloud_immutable/);
-  assert.throws(() => db.prepare('INSERT INTO cloud_projects VALUES (?, ?, ?, ?, ?, ?)').run(crypto.randomUUID(), '2', 'large', LIMITS.projectBytes + 1, 'pending', timestamp()));
+  assert.throws(() => db.prepare('INSERT INTO cloud_projects VALUES (?, ?, ?, ?, ?, ?)').run(crypto.randomUUID(), owners.alice, 'overflow', 1, 'pending', timestamp()), /cloud_quota/);
+  assert.throws(() => db.prepare('UPDATE cloud_projects SET owner = ? WHERE id = ?').run(owners.bob, rows[0].id), /cloud_immutable/);
+  assert.throws(() => db.prepare('INSERT INTO cloud_projects VALUES (?, ?, ?, ?, ?, ?)').run(crypto.randomUUID(), owners.bob, 'large', LIMITS.projectBytes + 1, 'pending', timestamp()));
   await expect(await call(`/projects/${rows[0].id}`, {method: 'PUT'}), 405);
   await expect(await call(`/projects/${rows[0].id}`, {method: 'DELETE'}), 200);
   env.CLOUD_BUCKET.put = async () => { throw new Error('offline fail'); };
   await expect(await save(), 503);
   await expect(await save(), 409, 'storage_quota');
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_projects WHERE owner = '1'").get().total, 3);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_projects WHERE owner = ?', owners.alice), 3);
 });
 
-test('daily write reservations include failed uploads and survive project/account deletion and recreation', async t => {
-  const {db, env, save, call} = await setup(t);
+test('daily write reservations follow the provider identity across project/account deletion and recreation', async t => {
+  const {db, env, save, call, count} = await setup(t);
   const day = new Date().toISOString().slice(0, 10);
-  const identity = await digest(`${day}:1`);
+  const identity = await digest(`${day}:github:1`);
   db.prepare('INSERT INTO cloud_daily_writes VALUES (?, ?, ?)').run(identity, day, 29);
   env.CLOUD_BUCKET.put = async () => { throw new Error('ambiguous write'); };
   await expect(await save(), 503);
@@ -156,14 +217,16 @@ test('daily write reservations include failed uploads and survive project/accoun
   await expect(await save(), 409, 'account_busy_or_write_limit');
   assert.equal(db.prepare('SELECT writes FROM cloud_daily_writes WHERE identity = ?').get(identity).writes, 30);
   await expect(await call('/account', {method: 'DELETE'}), 200);
-  db.prepare('INSERT INTO cloud_accounts (owner, login) VALUES (?, ?)').run('1', 'alice');
-  db.prepare('INSERT INTO cloud_sessions VALUES (?, ?, ?)').run(await digest('A'.repeat(43)), '1', timestamp() + 3600);
+  // A recreated account gets a new random owner id but keeps the same provider identity.
+  const recreated = crypto.randomUUID();
+  db.prepare("INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, 'github', '1', 'alice')").run(recreated);
+  db.prepare('INSERT INTO cloud_sessions VALUES (?, ?, ?)').run(await digest('A'.repeat(43)), recreated, timestamp() + 3600);
   await expect(await save(), 409, 'account_busy_or_write_limit');
   db.prepare('DELETE FROM cloud_daily_writes WHERE identity = ?').run(identity);
   db.prepare('INSERT INTO cloud_daily_writes VALUES (?, ?, ?)').run('old-day-identity', '2000-01-01', 30);
   await expect(await save(), 503);
   assert.equal(db.prepare('SELECT writes FROM cloud_daily_writes WHERE identity = ?').get(identity).writes, 1);
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_daily_writes WHERE day = '2000-01-01'").get().total, 0);
+  assert.equal(count("SELECT COUNT(*) AS total FROM cloud_daily_writes WHERE day = '2000-01-01'"), 0);
 });
 
 test('ambiguous R2 put and D1 commit failures retain metadata and quota for private cleanup', async t => {
@@ -194,7 +257,7 @@ test('ambiguous R2 put and D1 commit failures retain metadata and quota for priv
 });
 
 test('mutations serialize slow upload against save, project delete, and account delete', async t => {
-  const {env, save, call, db} = await setup(t);
+  const {env, save, call, db, owners} = await setup(t);
   const existing = (await expect(await save(), 201)).project;
   let release, started;
   const gate = new Promise(resolve => { release = resolve; });
@@ -208,23 +271,23 @@ test('mutations serialize slow upload against save, project delete, and account 
   }
   release();
   await expect(await pending, 201);
-  assert.equal(db.prepare("SELECT mutation FROM cloud_accounts WHERE owner = '1'").get().mutation, null);
-  db.prepare("UPDATE cloud_accounts SET mutation = 'interrupted' WHERE owner = '1'").run();
+  assert.equal(db.prepare('SELECT mutation FROM cloud_accounts WHERE owner = ?').get(owners.alice).mutation, null);
+  db.prepare("UPDATE cloud_accounts SET mutation = 'interrupted' WHERE owner = ?").run(owners.alice);
   await expect(await call('/account', {method: 'DELETE'}), 409);
-  assert.equal(db.prepare("SELECT mutation FROM cloud_accounts WHERE owner = '1'").get().mutation, 'interrupted', 'never auto-expire interrupted locks');
+  assert.equal(db.prepare('SELECT mutation FROM cloud_accounts WHERE owner = ?').get(owners.alice).mutation, 'interrupted', 'never auto-expire interrupted locks');
 });
 
 test('account deletion is private, revokes sessions only on success, and retries partial R2 failure', async t => {
-  const {env, save, call, db, objects} = await setup(t);
+  const {env, save, call, db, objects, owners, count} = await setup(t);
   await expect(await save(), 201);
   await expect(await save(), 201);
   const bob = (await expect(await save('bob'), 201)).project;
   const remove = env.CLOUD_BUCKET.delete;
-  let count = 0;
-  env.CLOUD_BUCKET.delete = async key => { if (++count === 2) throw new Error('partial R2 failure'); await remove(key); };
+  let deletes = 0;
+  env.CLOUD_BUCKET.delete = async key => { if (++deletes === 2) throw new Error('partial R2 failure'); await remove(key); };
   await expect(await call('/account', {method: 'DELETE'}), 503);
-  assert.equal(db.prepare("SELECT deleting FROM cloud_accounts WHERE owner = '1'").get().deleting, 1);
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_projects WHERE owner = '1'").get().total, 2);
+  assert.equal(db.prepare('SELECT deleting FROM cloud_accounts WHERE owner = ?').get(owners.alice).deleting, 1);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_projects WHERE owner = ?', owners.alice), 2);
   assert.equal((await expect(await call('/status'), 200)).account.deleting, true);
   await expect(await call('/projects'), 409, 'account_deleting');
   await expect(await save(), 409, 'account_deleting');
@@ -232,22 +295,22 @@ test('account deletion is private, revokes sessions only on success, and retries
   const result = await call('/account', {method: 'DELETE'});
   await expect(result, 200);
   assert.match(result.headers.get('Set-Cookie'), /Max-Age=0/);
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = '1'").get().total, 0);
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_accounts WHERE owner = '1'").get().total, 0);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?', owners.alice), 0);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_accounts WHERE owner = ?', owners.alice), 0);
   assert.equal(objects.size, 1);
-  assert.equal(objects.has(`private/2/${bob.id}.json`), true);
+  assert.equal(objects.has(`private/${owners.bob}/${bob.id}.json`), true);
   await expect(await call(`/projects/${bob.id}`, {user: 'bob'}), 200);
   await expect(await call('/projects'), 401);
 });
 
 test('account metadata batch rollback permits retry without falsely reporting deletion', async t => {
-  const fixture = await setup(t), {db, save, call, objects} = fixture;
+  const fixture = await setup(t), {save, call, objects, owners, count} = fixture;
   await expect(await save(), 201);
   fixture.intercept(sql => { if (sql === 'DELETE FROM cloud_accounts WHERE owner = ?') throw new Error('D1 failure'); });
   await expect(await call('/account', {method: 'DELETE'}), 503);
   assert.equal(objects.size, 0);
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_projects WHERE owner = '1'").get().total, 1);
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = '1'").get().total, 1);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_projects WHERE owner = ?', owners.alice), 1);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?', owners.alice), 1);
   fixture.intercept(undefined);
   await expect(await call('/account', {method: 'DELETE'}), 200);
 });
@@ -265,20 +328,26 @@ test('request bounds reject oversized, malformed, invalid UTF-8 and owner-inject
   await expect(await save(), 201);
 });
 
-async function begin(fixture) {
-  const result = await fixture.call('/oauth/start', {method: 'POST', user: null});
+// OAuth fixtures. Every provider endpoint is intercepted; nothing leaves the process.
+async function begin(fixture, provider) {
+  const result = await fixture.call(`/oauth/${provider}/start`, {method: 'POST', user: null});
   const body = await expect(result, 200);
   const url = new URL(body.url), cookie = result.headers.get('Set-Cookie').split(';')[0];
-  return {url, cookie, state: url.searchParams.get('state')};
+  return {provider, url, cookie, state: url.searchParams.get('state')};
 }
 
-function oauthMock(t, {scope = '', identity = {id: 12345, login: 'github-owner'}, redirect = false} = {}) {
+const callbackRequest = (flow, {cookie = flow.cookie, query = `state=${flow.state}&code=offline-code`, provider = flow.provider} = {}) =>
+  new Request(`${ORIGIN}/api/cloud/oauth/${provider}/callback?${query}`, {headers: {Cookie: cookie, 'Sec-Fetch-Site': 'cross-site'}});
+
+function githubMock(t, {token = {}, identity = {id: 12345, login: 'github-owner'}, redirect = false, tokenStatus = 200} = {}) {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls.push({url, options});
     assert.equal(options.redirect, 'manual');
     if (redirect) return new Response('', {status: 302, headers: {Location: 'https://attacker.invalid'}});
-    if (url === 'https://github.com/login/oauth/access_token') return Response.json({access_token: 'offline_fake_ephemeral_token', token_type: 'bearer', scope});
+    if (url === 'https://github.com/login/oauth/access_token') {
+      return Response.json({access_token: 'offline_fake_ephemeral_token', token_type: 'bearer', scope: '', ...token}, {status: tokenStatus});
+    }
     assert.equal(url, 'https://api.github.com/user');
     assert.equal(options.headers.Authorization, 'Bearer offline_fake_ephemeral_token');
     return Response.json(identity);
@@ -286,84 +355,236 @@ function oauthMock(t, {scope = '', identity = {id: 12345, login: 'github-owner'}
   return calls;
 }
 
-test('OAuth code flow is dedicated, one-time, cookie-bound, PKCE-bound and short-lived', async t => {
+function googleMock(t, {token = {}, identity = {sub: '110169484474386276334', name: 'Google Owner', email: 'owner@example.invalid',
+  email_verified: true, picture: 'https://example.invalid/p.png'}, tokenStatus = 200, userStatus = 200} = {}) {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({url, options});
+    assert.equal(options.redirect, 'manual');
+    if (url === 'https://oauth2.googleapis.com/token') {
+      return Response.json({access_token: 'ya29.offline-fake-token', token_type: 'Bearer', expires_in: 3599,
+        scope: GOOGLE_SCOPE, id_token: 'offline.fake.idtoken', ...token}, {status: tokenStatus});
+    }
+    assert.equal(url, 'https://openidconnect.googleapis.com/v1/userinfo');
+    assert.equal(options.headers.Authorization, 'Bearer ya29.offline-fake-token');
+    return Response.json(identity, {status: userStatus});
+  });
+  return calls;
+}
+
+test('GitHub start keeps the dedicated no-scope PKCE flow on the fixed per-provider callback', async t => {
   const fixture = await setup(t), {db, env} = fixture;
-  const calls = oauthMock(t), flow = await begin(fixture);
-  assert.equal(flow.url.origin, 'https://github.com');
-  assert.equal(flow.url.pathname, '/login/oauth/authorize');
+  const flow = await begin(fixture, 'github');
+  assert.equal(`${flow.url.origin}${flow.url.pathname}`, 'https://github.com/login/oauth/authorize');
   assert.equal(flow.url.searchParams.get('client_id'), env.CLOUD_GITHUB_CLIENT_ID);
-  assert.equal(flow.url.searchParams.get('redirect_uri'), `${ORIGIN}/api/cloud/oauth/callback`);
+  assert.equal(flow.url.searchParams.get('redirect_uri'), `${ORIGIN}/api/cloud/oauth/github/callback`);
   assert.equal(flow.url.searchParams.has('scope'), false);
   assert.equal(flow.url.searchParams.get('code_challenge_method'), 'S256');
   const saved = db.prepare('SELECT * FROM cloud_oauth').get();
+  assert.equal(saved.provider, 'github');
   assert.notEqual(saved.state, flow.state);
+  assert.equal(saved.state, await digest(flow.state));
   assert.equal(saved.expires <= timestamp() + 300, true);
   assert.equal(flow.url.searchParams.get('code_challenge'), await digest(saved.verifier));
-  const callback = cookie => new Request(`${ORIGIN}/api/cloud/oauth/callback?state=${flow.state}&code=offlinecode`, {headers: {Cookie: cookie, 'Sec-Fetch-Site': 'cross-site'}});
-  await expect(await handleCloud(callback(''), env), 400);
-  assert.equal(calls.length, 0);
-  const result = await handleCloud(callback(flow.cookie), env);
-  assert.equal(result.status, 200);
-  const sessionCookies = result.headers.getSetCookie();
-  assert.equal(sessionCookies.length, 2);
-  assert.match(sessionCookies[0], /Path=\/; Max-Age=3600; Secure; HttpOnly; SameSite=Lax/);
-  assert.match(sessionCookies[1], /Max-Age=0/);
-  assert.match(result.headers.get('Content-Security-Policy'), /default-src 'none'/);
-  const html = await result.text();
-  assert.match(html, /window.opener.postMessage/);
-  assert.doesNotMatch(html, /offlinecode|offline_fake|client.secret|github-owner/);
-  assert.equal(calls.length, 2);
-  const params = calls[0].options.body;
-  assert.equal(params.get('client_secret'), env.CLOUD_GITHUB_CLIENT_SECRET);
-  assert.equal(params.get('code_verifier'), saved.verifier);
-  const sessionToken = sessionCookies[0].split(';')[0].split('=')[1];
-  assert.equal(db.prepare('SELECT owner FROM cloud_sessions WHERE token = ?').get(await digest(sessionToken)).owner, '12345');
-  assert.equal(db.prepare('SELECT token FROM cloud_sessions WHERE token = ?').get(sessionToken), undefined);
-  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_oauth').get().total, 0);
-  await expect(await handleCloud(callback(flow.cookie), env), 400);
-  assert.equal(calls.length, 2, 'state replay never reaches GitHub');
+  assert.match(flow.cookie, /^__Host-netview-oauth=[A-Za-z0-9_-]{43}$/);
 });
 
-test('OAuth expired/duplicate state, unexpected scopes, invalid identity and redirects fail closed', async t => {
-  const fixture = await setup(t), {env, db} = fixture;
-  let calls = oauthMock(t);
-  const expired = await begin(fixture);
-  db.prepare('UPDATE cloud_oauth SET expires = ?').run(timestamp() - 1);
-  const callback = (flow, extra = '') => new Request(`${ORIGIN}/api/cloud/oauth/callback?state=${flow.state}&code=offlinecode${extra}`, {headers: {Cookie: flow.cookie}});
-  await expect(await handleCloud(callback(expired), env), 400);
-  const duplicate = await begin(fixture);
-  await expect(await handleCloud(callback(duplicate, `&state=${duplicate.state}`), env), 400);
+test('Google start asks only for openid profile with S256 PKCE on the registered callback', async t => {
+  const fixture = await setup(t), {db, env} = fixture;
+  const result = await fixture.call('/oauth/google/start', {method: 'POST', user: null});
+  assert.match(result.headers.get('Set-Cookie'), /^__Host-netview-oauth=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=300; Secure; HttpOnly; SameSite=Lax$/);
+  const url = new URL((await expect(result, 200)).url);
+  assert.equal(`${url.origin}${url.pathname}`, 'https://accounts.google.com/o/oauth2/v2/auth');
+  assert.equal(url.searchParams.get('client_id'), env.NETVIEW_GOOGLE_CLIENT_ID);
+  assert.equal(url.searchParams.get('redirect_uri'), `${ORIGIN}/api/cloud/oauth/google/callback`);
+  assert.equal(url.searchParams.get('response_type'), 'code');
+  assert.equal(url.searchParams.get('scope'), 'openid profile');
+  assert.doesNotMatch(url.href, /email|include_granted_scopes|access_type=offline/);
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  const saved = db.prepare('SELECT * FROM cloud_oauth').get();
+  assert.equal(saved.provider, 'google');
+  assert.equal(saved.state, await digest(url.searchParams.get('state')));
+  assert.equal(url.searchParams.get('code_challenge'), await digest(saved.verifier));
+  assert.equal(url.searchParams.has('code_verifier'), false);
+});
+
+test('GitHub callback is one-time, cookie-bound, PKCE-bound and stores only the numeric id and login', async t => {
+  const fixture = await setup(t), {db, env} = fixture;
+  const calls = githubMock(t), flow = await begin(fixture, 'github');
+  const saved = db.prepare('SELECT * FROM cloud_oauth').get();
+  await expectPage(await handleCloud(callbackRequest(flow, {cookie: ''}), env), 400, 'invalid_oauth_state');
   assert.equal(calls.length, 0);
-  for (const invalid of [{scope: 'repo'}, {scope: null}, {identity: {id: '123', login: 'bad'}}, {identity: {id: 123, login: '<script>'}}, {redirect: true}]) {
-    calls = oauthMock(t, invalid);
-    const flow = await begin(fixture);
-    await expect(await handleCloud(callback(flow), env), 502, 'identity_unavailable');
-    assert.ok(calls.length <= 2);
+  const result = await handleCloud(callbackRequest(flow), env);
+  const sessionCookies = result.headers.getSetCookie();
+  const html = await expectPage(result, 200, 'ok');
+  assert.equal(sessionCookies.length, 2);
+  assert.match(sessionCookies[0], /^__Host-netview-cloud=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=3600; Secure; HttpOnly; SameSite=Lax$/);
+  assert.match(sessionCookies[1], /^__Host-netview-oauth=; .*Max-Age=0/);
+  assert.doesNotMatch(html, /offline-code|offline_fake|secret|github-owner/);
+  assert.equal(calls.length, 2);
+  const params = calls[0].options.body;
+  assert.equal(params.get('client_id'), env.CLOUD_GITHUB_CLIENT_ID);
+  assert.equal(params.get('client_secret'), env.CLOUD_GITHUB_CLIENT_SECRET);
+  assert.equal(params.get('code_verifier'), saved.verifier);
+  assert.equal(params.get('redirect_uri'), `${ORIGIN}/api/cloud/oauth/github/callback`);
+  assert.equal(params.has('grant_type'), false);
+  const sessionToken = sessionCookies[0].split(';')[0].split('=')[1];
+  const account = db.prepare(`SELECT a.* FROM cloud_sessions s JOIN cloud_accounts a ON a.owner = s.owner WHERE s.token = ?`).get(await digest(sessionToken));
+  assert.deepEqual({...account, owner: undefined}, {owner: undefined, provider: 'github', provider_subject: '12345',
+    display_name: 'github-owner', deleting: 0, mutation: null});
+  assert.match(account.owner, /^[0-9a-f-]{36}$/);
+  assert.notEqual(account.owner, '12345', 'storage keys never use the provider id');
+  assert.equal(db.prepare('SELECT token FROM cloud_sessions WHERE token = ?').get(sessionToken), undefined);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_oauth').get().total, 0);
+  await expectPage(await handleCloud(callbackRequest(flow), env), 400, 'invalid_oauth_state');
+  assert.equal(calls.length, 2, 'state replay never reaches GitHub');
+  const status = await handleCloud(fixture.request('/status', {headers: {Cookie: `${SESSION}=${sessionToken}`}}), env);
+  assert.deepEqual((await expect(status, 200)).account, {provider: 'github', name: 'github-owner', deleting: false});
+});
+
+test('Google callback exchanges the code with PKCE and keeps only sub and display name, never email', async t => {
+  const fixture = await setup(t), {db, env} = fixture;
+  const calls = googleMock(t), flow = await begin(fixture, 'google');
+  const saved = db.prepare('SELECT * FROM cloud_oauth').get();
+  // Google codes contain '/' and '.', and Google adds scope/authuser/prompt to the callback.
+  const code = '4/0AeanS0offline.fake_code-value';
+  const query = `state=${flow.state}&code=${encodeURIComponent(code)}&scope=${encodeURIComponent(GOOGLE_SCOPE)}&authuser=0&prompt=consent`;
+  const result = await handleCloud(callbackRequest(flow, {query}), env);
+  const sessionCookies = result.headers.getSetCookie();
+  const html = await expectPage(result, 200, 'ok');
+  assert.doesNotMatch(html, /offline|Google Owner|example\.invalid\/p|owner@/);
+  assert.deepEqual(calls.map(call => call.url), ['https://oauth2.googleapis.com/token', 'https://openidconnect.googleapis.com/v1/userinfo']);
+  const params = calls[0].options.body;
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(params.get('grant_type'), 'authorization_code');
+  assert.equal(params.get('code'), code);
+  assert.equal(params.get('code_verifier'), saved.verifier);
+  assert.equal(params.get('client_id'), env.NETVIEW_GOOGLE_CLIENT_ID);
+  assert.equal(params.get('client_secret'), env.NETVIEW_GOOGLE_CLIENT_SECRET);
+  assert.equal(params.get('redirect_uri'), `${ORIGIN}/api/cloud/oauth/google/callback`);
+  const token = sessionCookies[0].split(';')[0].split('=')[1];
+  const account = db.prepare('SELECT a.* FROM cloud_sessions s JOIN cloud_accounts a ON a.owner = s.owner WHERE s.token = ?').get(await digest(token));
+  assert.equal(account.provider, 'google');
+  assert.equal(account.provider_subject, '110169484474386276334');
+  assert.equal(account.display_name, 'Google Owner');
+  const everything = JSON.stringify(['cloud_accounts', 'cloud_sessions', 'cloud_oauth', 'cloud_daily_writes']
+    .map(table => db.prepare(`SELECT * FROM ${table}`).all()));
+  assert.doesNotMatch(everything, /owner@example|example\.invalid\/p\.png|ya29|offline\.fake/);
+  const status = await handleCloud(fixture.request('/status', {headers: {Cookie: `${SESSION}=${token}`}}), env);
+  assert.deepEqual((await expect(status, 200)).account, {provider: 'google', name: 'Google Owner', deleting: false});
+});
+
+test('the same login again reuses the account, and equal subjects at different providers stay separate', async t => {
+  const fixture = await setup(t), {db, env, count} = fixture;
+  for (const name of ['First Name', 'Renamed‮\u0000 Owner']) {
+    googleMock(t, {identity: {sub: '42', name}});
+    await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'google')), env), 200, 'ok');
   }
-  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_accounts').get().total, 2);
+  githubMock(t, {identity: {id: 42, login: 'same-number'}});
+  await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'github')), env), 200, 'ok');
+  const rows = db.prepare("SELECT * FROM cloud_accounts WHERE provider_subject = '42' ORDER BY provider").all();
+  assert.deepEqual(rows.map(row => [row.provider, row.display_name]), [['github', 'same-number'], ['google', 'Renamed Owner']]);
+  assert.notEqual(rows[0].owner, rows[1].owner);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?', rows[1].owner), 2);
+  assert.throws(() => db.prepare("UPDATE cloud_accounts SET provider_subject = '43' WHERE owner = ?").run(rows[0].owner), /cloud_immutable/);
+  assert.throws(() => db.prepare("INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, 'google', '42', 'x')").run(crypto.randomUUID()), /UNIQUE/);
+  // A missing or unusable display name is stored empty; long names are bounded by code points.
+  googleMock(t, {identity: {sub: 'no-name'}});
+  await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'google')), env), 200, 'ok');
+  googleMock(t, {identity: {sub: 'long-name', name: '가'.repeat(150)}});
+  await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'google')), env), 200, 'ok');
+  assert.equal(db.prepare("SELECT display_name FROM cloud_accounts WHERE provider_subject = 'no-name'").get().display_name, '');
+  assert.equal(db.prepare("SELECT display_name FROM cloud_accounts WHERE provider_subject = 'long-name'").get().display_name, '가'.repeat(100));
+});
+
+test('state mismatch fails closed for both providers before any provider request', async t => {
+  const fixture = await setup(t), {env, db, count} = fixture;
+  for (const provider of ['github', 'google']) {
+    const calls = provider === 'github' ? githubMock(t) : googleMock(t);
+    const flow = await begin(fixture, provider), other = await begin(fixture, provider);
+    for (const options of [{cookie: ''}, {cookie: other.cookie}, {cookie: `${flow.cookie}; ${flow.cookie}`},
+      {query: `state=${flow.state}&state=${flow.state}&code=x`}, {query: `state=${flow.state}&code=x&code=y`},
+      {query: 'code=x'}, {query: `state=${'C'.repeat(43)}&code=x`, cookie: `${OAUTH}=${'C'.repeat(43)}`},
+      {provider: provider === 'github' ? 'google' : 'github'}]) {
+      await expectPage(await handleCloud(callbackRequest(flow, options), env), 400, 'invalid_oauth_state');
+    }
+    assert.equal(calls.length, 0, `${provider}: no upstream call on a state mismatch`);
+    // A callback at the wrong provider does not consume the flow; the right one still works.
+    await expectPage(await handleCloud(callbackRequest(flow), env), 200, 'ok');
+    assert.equal(calls.length, 2);
+  }
+  googleMock(t);
+  const expired = await begin(fixture, 'google');
+  db.prepare('UPDATE cloud_oauth SET expires = ?').run(timestamp() - 1);
+  await expectPage(await handleCloud(callbackRequest(expired), env), 400, 'invalid_oauth_state');
+  const wrongHost = await begin(fixture, 'google');
+  await expectPage(await handleCloud(new Request(`https://other.invalid/api/cloud/oauth/google/callback?state=${wrongHost.state}&code=x`,
+    {headers: {Cookie: wrongHost.cookie}}), env), 400, 'invalid_oauth_state');
+  // The two seeded accounts plus one per provider from the successful callbacks above.
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_accounts'), 4);
+});
+
+test('a provider error or cancelled consent consumes the state and never reaches the token endpoint', async t => {
+  const fixture = await setup(t), {env, count} = fixture;
+  for (const provider of ['github', 'google']) {
+    const calls = provider === 'github' ? githubMock(t) : googleMock(t);
+    const flow = await begin(fixture, provider);
+    const html = await expectPage(await handleCloud(callbackRequest(flow, {query: `state=${flow.state}&error=access_denied&error_description=%3Cscript%3E`}), env), 400, 'oauth_denied');
+    assert.doesNotMatch(html, /access_denied|<script>alert|error_description/);
+    assert.match(html, /로그인하지 못했습니다/);
+    await expectPage(await handleCloud(callbackRequest(flow), env), 400, 'invalid_oauth_state');
+    assert.equal(calls.length, 0);
+    const bad = await begin(fixture, provider);
+    await expectPage(await handleCloud(callbackRequest(bad, {query: `state=${bad.state}&code=${encodeURIComponent('<bad code>')}`}), env), 400, 'invalid_oauth_state');
+    assert.equal(calls.length, 0);
+  }
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_oauth'), 0);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_accounts'), 2);
+});
+
+test('provider token and identity failures fail closed without creating accounts or echoing upstream text', async t => {
+  const fixture = await setup(t), {env, count} = fixture;
+  const cases = [
+    ['github', {token: {scope: 'repo'}}], ['github', {token: {scope: null}}], ['github', {token: {error: 'bad_verification_code'}}],
+    ['github', {token: {token_type: 'mac'}}], ['github', {tokenStatus: 500}], ['github', {redirect: true}],
+    ['github', {identity: {id: '123', login: 'bad'}}], ['github', {identity: {id: 123, login: '<script>'}}],
+    ['google', {tokenStatus: 400, token: {error: 'invalid_grant', error_description: 'secret upstream text'}}],
+    ['google', {token: {scope: `${GOOGLE_SCOPE} https://www.googleapis.com/auth/userinfo.email`}}], ['google', {token: {scope: 'openid email profile'}}],
+    ['google', {token: {scope: 'profile'}}], ['google', {token: {scope: undefined}}], ['google', {token: {token_type: 'mac'}}],
+    ['google', {token: {access_token: 'has space'}}], ['google', {userStatus: 401}],
+    ['google', {identity: {name: 'No subject'}}], ['google', {identity: {sub: 12345}}], ['google', {identity: {sub: 'bad/subject'}}],
+    ['google', {identity: {sub: 'x'.repeat(256)}}],
+  ];
+  for (const [provider, options] of cases) {
+    const calls = provider === 'github' ? githubMock(t, options) : googleMock(t, options);
+    const flow = await begin(fixture, provider);
+    const html = await expectPage(await handleCloud(callbackRequest(flow), env), 502, 'identity_unavailable');
+    assert.doesNotMatch(html, /secret|invalid_grant|bad_verification/, JSON.stringify(options));
+    assert.ok(calls.length >= 1 && calls.length <= 2);
+  }
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_accounts'), 2);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_sessions'), 2);
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('network secret'); });
+  const flow = await begin(fixture, 'google');
+  const html = await expectPage(await handleCloud(callbackRequest(flow), env), 503, 'cloud_unavailable');
+  assert.doesNotMatch(html, /network secret/);
 });
 
 test('repeated logins retain at most five hashed sessions, and an account-scoped logout does not affect others', async t => {
   const fixture = await setup(t), {env, db, call} = fixture;
-  oauthMock(t);
-  for (let index = 0; index < 7; index++) {
-    const flow = await begin(fixture);
-    const result = await handleCloud(new Request(`${ORIGIN}/api/cloud/oauth/callback?state=${flow.state}&code=offlinecode`, {
-      headers: {Cookie: flow.cookie},
-    }), env);
-    assert.equal(result.status, 200);
-    await result.body.cancel();
-  }
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = '12345'").get().total, 5);
+  githubMock(t);
+  for (let index = 0; index < 7; index++) await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'github')), env), 200, 'ok');
+  const owner = db.prepare("SELECT owner FROM cloud_accounts WHERE provider = 'github' AND provider_subject = '12345'").get().owner;
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?').get(owner).total, 5);
   await expect(await call('/logout', {method: 'POST'}), 200);
   await expect(await call('/projects', {user: 'bob'}), 200);
-  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = '12345'").get().total, 5);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?').get(owner).total, 5);
 });
 
 test('OAuth pending states are bounded and logout/expiry revoke opaque sessions', async t => {
   const {db, call} = await setup(t);
-  for (let index = 0; index < 100; index++) db.prepare('INSERT INTO cloud_oauth VALUES (?, ?, ?)').run(String(index), 'offline', timestamp() + 300);
-  await expect(await call('/oauth/start', {method: 'POST', user: null}), 429, 'sign_in_busy');
+  for (let index = 0; index < 100; index++) db.prepare("INSERT INTO cloud_oauth VALUES (?, 'google', ?, ?)").run(String(index), 'offline', timestamp() + 300);
+  for (const provider of ['github', 'google']) await expect(await call(`/oauth/${provider}/start`, {method: 'POST', user: null}), 429, 'sign_in_busy');
   const result = await call('/logout', {method: 'POST'});
   await expect(result, 200);
   assert.match(result.headers.get('Set-Cookie'), /Max-Age=0/);

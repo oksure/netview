@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {authorizationUrl, cloudRequest, deleteCloud, loadCloud, saveCloud} from '../client.js';
+import {authorizationUrl, cloudRequest, deleteCloud, loadCloud, PROVIDER_NAMES, saveCloud, startSignIn} from '../client.js';
 import {createSession, MAX_SESSION_BYTES} from '../../src/session.js';
 
 const ID = '42a57bee-55a8-4d22-bdcf-b53d01f0b37a';
@@ -65,7 +65,32 @@ test('client rejects failed requests, invalid MIME, excessive advertised length 
   }
   t.mock.method(globalThis, 'fetch', async () => Response.json({error: 'private upstream text'}, {status: 503}));
   await assert.rejects(cloudRequest('/status'), error => error.status === 503 && !error.message.includes('upstream'));
-  assert.equal(authorizationUrl('https://github.com/login/oauth/authorize?client_id=test'), 'https://github.com/login/oauth/authorize?client_id=test');
-  for (const url of ['javascript:alert(1)', 'https://attacker.invalid', 'https://github.com@attacker.invalid/login/oauth/authorize',
-    'https://github.com/login/oauth/authorize#x', 'https://github.com/login/oauth/access_token']) assert.throws(() => authorizationUrl(url));
+  assert.equal(authorizationUrl('https://github.com/login/oauth/authorize?client_id=test', 'github'), 'https://github.com/login/oauth/authorize?client_id=test');
+  assert.equal(authorizationUrl('https://accounts.google.com/o/oauth2/v2/auth?client_id=test', 'google'), 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test');
+  for (const [url, provider] of [['javascript:alert(1)', 'github'], ['https://attacker.invalid', 'github'],
+    ['https://github.com@attacker.invalid/login/oauth/authorize', 'github'], ['https://github.com/login/oauth/authorize#x', 'github'],
+    ['https://github.com/login/oauth/access_token', 'github'], ['https://github.com/login/oauth/authorize', 'google'],
+    ['https://accounts.google.com/o/oauth2/v2/auth', 'github'], ['https://accounts.google.com/o/oauth2/token', 'google'],
+    ['https://x@accounts.google.com/o/oauth2/v2/auth', 'google'], ['https://accounts.google.com.attacker.invalid/o/oauth2/v2/auth', 'google'],
+    ['https://github.com/login/oauth/authorize', 'constructor'], ['https://github.com/login/oauth/authorize', undefined]]) {
+    assert.throws(() => authorizationUrl(url, provider), undefined, `${provider} ${url}`);
+  }
+});
+
+test('sign-in start posts to the per-provider route and accepts only that provider destination', async t => {
+  const calls = [];
+  let destination = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=x';
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options.method, options.credentials, options.redirect]);
+    return Response.json({url: destination});
+  });
+  assert.equal(await startSignIn('google'), destination);
+  assert.deepEqual(calls, [['/api/cloud/oauth/google/start', 'POST', 'same-origin', 'error']]);
+  await assert.rejects(startSignIn('github'));
+  destination = 'https://attacker.invalid/o/oauth2/v2/auth';
+  await assert.rejects(startSignIn('google'));
+  await assert.rejects(startSignIn('gitlab'));
+  await assert.rejects(startSignIn('../account'));
+  assert.equal(calls.length, 3);
+  assert.deepEqual(PROVIDER_NAMES, ['github', 'google']);
 });

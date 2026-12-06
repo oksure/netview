@@ -1,4 +1,6 @@
-// Optional, native Worker subrouter. No bindings are shared with inference.
+// Optional, native Worker subrouter. It shares the service D1 (`DB`) through its own
+// cloud_* tables (migrations/0005_cloud_accounts.sql) and never reads the inference
+// tables or credentials. It stays off unless CLOUD_ENABLED is exactly "true".
 export const LIMITS = Object.freeze({projects: 3, bytes: 50_000_000, projectBytes: 12 * 1024 * 1024, writesPerDay: 30});
 const PREFIX = '/api/cloud';
 const SESSION = '__Host-netview-cloud';
@@ -6,6 +8,10 @@ const OAUTH = '__Host-netview-oauth';
 const HOUR = 3600;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+// Google codes contain '/' and '.'; GitHub codes are hex. Neither is ever echoed.
+const CODE = /^[A-Za-z0-9._~/+-]{1,512}$/;
+const CLIENT_ID = /^[A-Za-z0-9._-]{1,100}$/;
+const OAUTH_ROUTE = /^\/api\/cloud\/oauth\/([a-z]{1,20})\/(start|callback)$/;
 const encoder = new TextEncoder();
 
 class Failure extends Error {
@@ -18,6 +24,68 @@ const random = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 const hash = async value => b64(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))));
 const cookie = (key, value, age) => `${key}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`;
 const keyFor = (owner, id) => `private/${owner}/${id}.json`;
+const redirectUri = (env, name) => `${env.CLOUD_ORIGIN}${PREFIX}/oauth/${name}/callback`;
+
+// Drop control, zero-width and bidi override characters, then bound by code points.
+function displayName(value) {
+  if (typeof value !== 'string') return '';
+  return Array.from(value.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g, '').trim())
+    .slice(0, 100).join('').trim();
+}
+
+// Each provider declares its endpoints, credentials and the only identity fields kept.
+// No provider is asked for email, and email is never used as an account key.
+const PROVIDERS = Object.freeze({
+  github: {
+    authorize: 'https://github.com/login/oauth/authorize',
+    token: 'https://github.com/login/oauth/access_token',
+    credentials: env => [env.CLOUD_GITHUB_CLIENT_ID, env.CLOUD_GITHUB_CLIENT_SECRET],
+    // No scope parameter: the token must carry no granted scope at all.
+    authorizeParams: {},
+    tokenParams: {},
+    acceptToken: token => token.token_type?.toLowerCase() === 'bearer' && typeof token.access_token === 'string' &&
+      /^[A-Za-z0-9_]{10,512}$/.test(token.access_token) && token.scope === '',
+    async identity(accessToken) {
+      const user = await upstream('https://api.github.com/user', {headers: {
+        Authorization: `Bearer ${accessToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'NetView-private-cloud',
+        'X-GitHub-Api-Version': '2022-11-28',
+      }});
+      if (!Number.isSafeInteger(user.id) || user.id < 1 || typeof user.login !== 'string' ||
+          !/^[A-Za-z0-9-]{1,39}$/.test(user.login)) fail(502, 'identity_unavailable');
+      return {subject: String(user.id), name: user.login};
+    },
+  },
+  google: {
+    authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
+    token: 'https://oauth2.googleapis.com/token',
+    credentials: env => [env.NETVIEW_GOOGLE_CLIENT_ID, env.NETVIEW_GOOGLE_CLIENT_SECRET],
+    authorizeParams: {response_type: 'code', scope: 'openid profile', prompt: 'select_account'},
+    tokenParams: {grant_type: 'authorization_code'},
+    // Google reports `profile` as its userinfo.profile URL. Any other scope (email included) fails closed.
+    acceptToken(token) {
+      if (token.token_type?.toLowerCase() !== 'bearer' || typeof token.access_token !== 'string' ||
+          !/^[\x21-\x7e]{10,4096}$/.test(token.access_token) || typeof token.scope !== 'string') return false;
+      const scopes = token.scope.split(' ').filter(Boolean);
+      return scopes.includes('openid') &&
+        scopes.every(scope => ['openid', 'profile', 'https://www.googleapis.com/auth/userinfo.profile'].includes(scope));
+    },
+    async identity(accessToken) {
+      const user = await upstream('https://openidconnect.googleapis.com/v1/userinfo', {headers: {
+        Authorization: `Bearer ${accessToken}`, Accept: 'application/json',
+      }});
+      if (typeof user.sub !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(user.sub)) fail(502, 'identity_unavailable');
+      return {subject: user.sub, name: displayName(user.name)};
+    },
+  },
+});
+
+/** Providers with a plausible client id and secret, in display order. */
+export function cloudProviders(env) {
+  return Object.keys(PROVIDERS).filter(name => {
+    const [id, secret] = PROVIDERS[name].credentials(env);
+    return typeof id === 'string' && CLIENT_ID.test(id) && typeof secret === 'string' && secret.trim().length >= 20;
+  });
+}
 
 function response(body, status = 200, extra = {}) {
   return new Response(JSON.stringify(body), {status, headers: {
@@ -31,9 +99,8 @@ export function cloudConfigured(env) {
   try {
     const url = new URL(env.CLOUD_ORIGIN);
     return env.CLOUD_ENABLED === 'true' && url.protocol === 'https:' && url.origin === env.CLOUD_ORIGIN &&
-      typeof env.CLOUD_GITHUB_CLIENT_ID === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(env.CLOUD_GITHUB_CLIENT_ID) &&
-      typeof env.CLOUD_GITHUB_CLIENT_SECRET === 'string' && env.CLOUD_GITHUB_CLIENT_SECRET.trim().length >= 20 &&
-      typeof env.CLOUD_DB?.prepare === 'function' && typeof env.CLOUD_DB?.batch === 'function' &&
+      cloudProviders(env).length > 0 &&
+      typeof env.DB?.prepare === 'function' && typeof env.DB?.batch === 'function' &&
       ['get', 'put', 'delete'].every(method => typeof env.CLOUD_BUCKET?.[method] === 'function');
   } catch { return false; }
 }
@@ -82,8 +149,9 @@ async function jsonBody(request, max) {
 async function auth(request, env) {
   const token = cookies(request, SESSION);
   if (!TOKEN.test(token)) fail(401, 'sign_in_required');
-  const session = await env.CLOUD_DB.prepare(`SELECT a.owner, a.login, a.deleting FROM cloud_sessions s
-    JOIN cloud_accounts a ON a.owner = s.owner WHERE s.token = ? AND s.expires > ?`).bind(await hash(token), now()).first();
+  const session = await env.DB.prepare(`SELECT a.owner, a.provider, a.provider_subject, a.display_name, a.deleting
+    FROM cloud_sessions s JOIN cloud_accounts a ON a.owner = s.owner WHERE s.token = ? AND s.expires > ?`)
+    .bind(await hash(token), now()).first();
   if (!session) fail(401, 'sign_in_required');
   return session;
 }
@@ -94,90 +162,106 @@ async function upstream(url, options, max = 16384) {
   try { return JSON.parse(await readText(result, max)); } catch { fail(502, 'identity_unavailable'); }
 }
 
-async function start(request, env) {
-  const state = random(), verifier = random();
-  await env.CLOUD_DB.prepare('DELETE FROM cloud_oauth WHERE expires <= ?').bind(now()).run();
-  await env.CLOUD_DB.prepare('DELETE FROM cloud_daily_writes WHERE day < ?').bind(new Date().toISOString().slice(0, 10)).run();
-  const row = await env.CLOUD_DB.prepare(`INSERT INTO cloud_oauth (state, verifier, expires)
-    SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM cloud_oauth) < 100 RETURNING state`)
-    .bind(await hash(state), verifier, now() + 300).first();
+function provider(env, name) {
+  if (!Object.hasOwn(PROVIDERS, name) || !cloudProviders(env).includes(name)) fail(404, 'provider_unavailable');
+  return PROVIDERS[name];
+}
+
+async function start(env, name) {
+  const config = provider(env, name), state = random(), verifier = random();
+  await env.DB.prepare('DELETE FROM cloud_oauth WHERE expires <= ?').bind(now()).run();
+  await env.DB.prepare('DELETE FROM cloud_daily_writes WHERE day < ?').bind(new Date().toISOString().slice(0, 10)).run();
+  const row = await env.DB.prepare(`INSERT INTO cloud_oauth (state, provider, verifier, expires)
+    SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM cloud_oauth) < 100 RETURNING state`)
+    .bind(await hash(state), name, verifier, now() + 300).first();
   if (!row) fail(429, 'sign_in_busy');
-  const url = new URL('https://github.com/login/oauth/authorize');
-  url.search = new URLSearchParams({client_id: env.CLOUD_GITHUB_CLIENT_ID,
-    redirect_uri: `${env.CLOUD_ORIGIN}${PREFIX}/oauth/callback`, state,
-    code_challenge: await hash(verifier), code_challenge_method: 'S256'}).toString();
-  // No repo/email scope. The authorization code and temporary token never reach the app.
+  const url = new URL(config.authorize);
+  url.search = new URLSearchParams({client_id: config.credentials(env)[0], redirect_uri: redirectUri(env, name),
+    ...config.authorizeParams, state, code_challenge: await hash(verifier), code_challenge_method: 'S256'}).toString();
+  // The authorization code and temporary token never reach the browser app.
   return response({url: url.href}, 200, {'Set-Cookie': cookie(OAUTH, state, 300)});
 }
 
-async function callback(request, env) {
+async function callback(request, env, name) {
+  const config = provider(env, name);
   const url = new URL(request.url), state = url.searchParams.get('state');
   const code = url.searchParams.get('code');
   const browserState = cookies(request, OAUTH);
   if (url.origin !== env.CLOUD_ORIGIN || !TOKEN.test(state ?? '') || state !== browserState ||
       url.searchParams.getAll('state').length !== 1 || url.searchParams.getAll('code').length > 1) fail(400, 'invalid_oauth_state');
-  const flow = await env.CLOUD_DB.prepare('DELETE FROM cloud_oauth WHERE state = ? AND expires > ? RETURNING verifier')
-    .bind(await hash(state), now()).first();
-  if (!flow || !code || !/^[A-Za-z0-9_-]{1,256}$/.test(code) || url.searchParams.has('error')) fail(400, 'invalid_oauth_state');
-  const token = await upstream('https://github.com/login/oauth/access_token', {
+  // Consume the flow first, so a denied or failed sign-in can never be replayed.
+  const flow = await env.DB.prepare('DELETE FROM cloud_oauth WHERE state = ? AND provider = ? AND expires > ? RETURNING verifier')
+    .bind(await hash(state), name, now()).first();
+  if (!flow) fail(400, 'invalid_oauth_state');
+  if (url.searchParams.has('error')) fail(400, 'oauth_denied');
+  if (!code || !CODE.test(code)) fail(400, 'invalid_oauth_state');
+  const [clientId, clientSecret] = config.credentials(env);
+  const token = await upstream(config.token, {
     method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json'},
-    body: new URLSearchParams({client_id: env.CLOUD_GITHUB_CLIENT_ID, client_secret: env.CLOUD_GITHUB_CLIENT_SECRET,
-      redirect_uri: `${env.CLOUD_ORIGIN}${PREFIX}/oauth/callback`, code, code_verifier: flow.verifier}),
+    body: new URLSearchParams({client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri(env, name),
+      code, code_verifier: flow.verifier, ...config.tokenParams}),
   });
-  if (token.error || token.token_type?.toLowerCase() !== 'bearer' || typeof token.access_token !== 'string' ||
-      !/^[A-Za-z0-9_]{10,512}$/.test(token.access_token) || token.scope !== '') fail(502, 'identity_unavailable');
-  const identity = await upstream('https://api.github.com/user', {headers: {
-    Authorization: `Bearer ${token.access_token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'NetView-private-cloud',
-    'X-GitHub-Api-Version': '2022-11-28',
-  }});
-  if (!Number.isSafeInteger(identity.id) || identity.id < 1 || typeof identity.login !== 'string' ||
-      !/^[A-Za-z0-9-]{1,39}$/.test(identity.login)) fail(502, 'identity_unavailable');
-  const owner = String(identity.id), session = random(), digest = await hash(session), timestamp = now();
-  // Bound sessions and prune expired sessions on login. D1 batch is transactional.
-  await env.CLOUD_DB.batch([
-    env.CLOUD_DB.prepare(`INSERT INTO cloud_accounts (owner, login) VALUES (?, ?)
-      ON CONFLICT(owner) DO UPDATE SET login = excluded.login`).bind(owner, identity.login),
-    env.CLOUD_DB.prepare('DELETE FROM cloud_sessions WHERE expires <= ?').bind(timestamp),
-    env.CLOUD_DB.prepare(`DELETE FROM cloud_sessions WHERE owner = ? AND token NOT IN
-      (SELECT token FROM cloud_sessions WHERE owner = ? ORDER BY expires DESC, token LIMIT 4)`).bind(owner, owner),
-    env.CLOUD_DB.prepare('INSERT INTO cloud_sessions (token, owner, expires) VALUES (?, ?, ?)').bind(digest, owner, timestamp + HOUR),
+  if (token.error || !config.acceptToken(token)) fail(502, 'identity_unavailable');
+  const identity = await config.identity(token.access_token);
+  const owner = crypto.randomUUID(), session = random(), digest = await hash(session), timestamp = now();
+  const account = '(SELECT owner FROM cloud_accounts WHERE provider = ? AND provider_subject = ?)';
+  // One transactional batch: upsert by (provider, provider_subject), prune expired and
+  // surplus sessions, then add this session. A new account gets a random owner id.
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, ?, ?, ?)
+      ON CONFLICT(provider, provider_subject) DO UPDATE SET display_name = excluded.display_name`)
+      .bind(owner, name, identity.subject, identity.name),
+    env.DB.prepare('DELETE FROM cloud_sessions WHERE expires <= ?').bind(timestamp),
+    env.DB.prepare(`DELETE FROM cloud_sessions WHERE owner = ${account} AND token NOT IN
+      (SELECT token FROM cloud_sessions WHERE owner = ${account} ORDER BY expires DESC, token LIMIT 4)`)
+      .bind(name, identity.subject, name, identity.subject),
+    env.DB.prepare(`INSERT INTO cloud_sessions (token, owner, expires) SELECT ?, owner, ? FROM cloud_accounts
+      WHERE provider = ? AND provider_subject = ?`).bind(digest, timestamp + HOUR, name, identity.subject),
   ]);
-  const nonce = random();
+  return page(env, 200, 'ok', [cookie(SESSION, session, HOUR), cookie(OAUTH, '', 0)]);
+}
+
+// The popup's landing page. It tells only its opener on this exact origin that the flow
+// ended; the opener refetches state and never trusts account data from a message.
+function page(env, status, result, setCookies = []) {
+  const nonce = random(), ok = result === 'ok';
   const headers = new Headers({'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, private',
     'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`});
-  headers.append('Set-Cookie', cookie(SESSION, session, HOUR));
-  headers.append('Set-Cookie', cookie(OAUTH, '', 0));
+  for (const value of setCookies) headers.append('Set-Cookie', value);
   // CLOUD_ORIGIN is parsed configuration, not URL/user content; escape HTML anyway.
   const origin = JSON.stringify(env.CLOUD_ORIGIN).replaceAll('<', '\\u003c');
-  return new Response(`<!doctype html><title>Signed in</title><p>Signed in. You can close this window.</p><script nonce="${nonce}">if(window.opener){window.opener.postMessage({type:'netview-cloud-auth'},${origin});window.close()}</script>`, {headers});
+  const text = ok ? '로그인했습니다. 이 창은 닫아도 됩니다.' : '로그인하지 못했습니다. 이 창을 닫고 다시 시도해 주세요.';
+  // `result` is one of this module's fixed error codes, never request or provider text.
+  return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><title>NetView 로그인</title><p data-result="${result}">${text}</p><script nonce="${nonce}">if(window.opener){window.opener.postMessage({type:'netview-cloud-auth',ok:${ok}},${origin});window.close()}</script></html>`, {status, headers});
 }
 
-async function mutate(env, owner, write, action, deleting = false) {
-  const mutation = crypto.randomUUID(), day = new Date().toISOString().slice(0, 10);
-  const row = await env.CLOUD_DB.prepare(`UPDATE cloud_accounts SET mutation = ?
+async function mutate(env, account, write, action, deleting = false) {
+  const owner = account.owner, mutation = crypto.randomUUID(), day = new Date().toISOString().slice(0, 10);
+  const row = await env.DB.prepare(`UPDATE cloud_accounts SET mutation = ?
     WHERE owner = ? AND mutation IS NULL ${deleting ? '' : 'AND deleting = 0'}
     RETURNING owner`).bind(mutation, owner).first();
   if (!row) fail(409, 'account_busy_or_write_limit');
   try {
     if (write) {
-      await env.CLOUD_DB.prepare('DELETE FROM cloud_daily_writes WHERE day < ?').bind(day).run();
-      const budget = await env.CLOUD_DB.prepare(`INSERT INTO cloud_daily_writes (identity, day, writes) VALUES (?, ?, 1)
+      await env.DB.prepare('DELETE FROM cloud_daily_writes WHERE day < ?').bind(day).run();
+      // Keyed by the provider identity, not the owner id, so it survives account recreation.
+      const budget = await env.DB.prepare(`INSERT INTO cloud_daily_writes (identity, day, writes) VALUES (?, ?, 1)
         ON CONFLICT(identity) DO UPDATE SET writes = writes + 1 WHERE writes < 30 RETURNING writes`)
-        .bind(await hash(`${day}:${owner}`), day).first();
+        .bind(await hash(`${day}:${account.provider}:${account.provider_subject}`), day).first();
       if (!budget) fail(409, 'account_busy_or_write_limit');
     }
     return await action();
   }
   finally {
     // Never expire a lock: a slow/ambiguous R2 write must not overlap deletion.
-    await env.CLOUD_DB.prepare('UPDATE cloud_accounts SET mutation = NULL WHERE owner = ? AND mutation = ?')
+    await env.DB.prepare('UPDATE cloud_accounts SET mutation = NULL WHERE owner = ? AND mutation = ?')
       .bind(owner, mutation).run();
   }
 }
 
 async function projects(request, env, account, id) {
-  const db = env.CLOUD_DB, owner = account.owner;
+  const db = env.DB, owner = account.owner;
   if (account.deleting) fail(409, 'account_deleting');
   if (id && !UUID.test(id)) fail(404, 'project_not_found');
   if (!id && request.method === 'GET') {
@@ -195,7 +279,7 @@ async function projects(request, env, account, id) {
     // Opaque JSON, never rendered/executed by the server; the UI applies session.js validation on restore.
     const source = JSON.stringify(input.snapshot), size = encoder.encode(source).byteLength;
     if (size > LIMITS.projectBytes) fail(413, 'body_too_large');
-    return mutate(env, owner, true, async () => {
+    return mutate(env, account, true, async () => {
       const project = crypto.randomUUID(), timestamp = now();
       const reserved = await db.prepare(`INSERT INTO cloud_projects (id, owner, name, bytes, state, created)
         SELECT ?, ?, ?, ?, 'pending', ? WHERE
@@ -222,7 +306,7 @@ async function projects(request, env, account, id) {
         'Content-Length': String(row.bytes), 'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff',
         'Content-Disposition': 'attachment; filename="network-session.json"', 'Cross-Origin-Resource-Policy': 'same-origin'}});
     }
-    return mutate(env, owner, false, async () => {
+    return mutate(env, account, false, async () => {
       await env.CLOUD_BUCKET.delete(keyFor(owner, id));
       await db.prepare('DELETE FROM cloud_projects WHERE id = ? AND owner = ?').bind(id, owner).run();
       return response({deleted: true});
@@ -231,17 +315,18 @@ async function projects(request, env, account, id) {
   fail(405, 'method_not_allowed');
 }
 
-async function deleteAccount(env, owner) {
-  return mutate(env, owner, false, async () => {
-    await env.CLOUD_DB.prepare('UPDATE cloud_accounts SET deleting = 1 WHERE owner = ?').bind(owner).run();
-    const rows = await env.CLOUD_DB.prepare('SELECT id FROM cloud_projects WHERE owner = ?').bind(owner).all();
+async function deleteAccount(env, account) {
+  const owner = account.owner;
+  return mutate(env, account, false, async () => {
+    await env.DB.prepare('UPDATE cloud_accounts SET deleting = 1 WHERE owner = ?').bind(owner).run();
+    const rows = await env.DB.prepare('SELECT id FROM cloud_projects WHERE owner = ?').bind(owner).all();
     // Keep *all* metadata until every private deletion succeeds, so a partial
     // failure can be retried. Never use bucket-wide list/delete or client keys.
     for (const row of rows.results) await env.CLOUD_BUCKET.delete(keyFor(owner, row.id));
-    await env.CLOUD_DB.batch([
-      env.CLOUD_DB.prepare('DELETE FROM cloud_projects WHERE owner = ?').bind(owner),
-      env.CLOUD_DB.prepare('DELETE FROM cloud_sessions WHERE owner = ?').bind(owner),
-      env.CLOUD_DB.prepare('DELETE FROM cloud_accounts WHERE owner = ?').bind(owner),
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM cloud_projects WHERE owner = ?').bind(owner),
+      env.DB.prepare('DELETE FROM cloud_sessions WHERE owner = ?').bind(owner),
+      env.DB.prepare('DELETE FROM cloud_accounts WHERE owner = ?').bind(owner),
     ]);
     return response({deleted: true}, 200, {'Set-Cookie': cookie(SESSION, '', 0)});
   }, true);
@@ -251,22 +336,31 @@ export async function handleCloud(request, env) {
   const path = new URL(request.url).pathname;
   if (path !== PREFIX && !path.startsWith(`${PREFIX}/`)) return response({error: 'not_found'}, 404);
   if (!cloudConfigured(env)) return response({enabled: false, error: 'cloud_disabled'}, path === `${PREFIX}/status` && request.method === 'GET' ? 200 : 503);
+  const oauth = path.match(OAUTH_ROUTE);
+  if (oauth?.[2] === 'callback' && request.method === 'GET') {
+    // Top-level provider redirect: cross-site by design, bound by the state cookie and PKCE.
+    try { return await callback(request, env, oauth[1]); }
+    catch (error) {
+      return error instanceof Failure ? page(env, error.status, error.message) : page(env, 503, 'cloud_unavailable');
+    }
+  }
   try {
-    if (path === `${PREFIX}/oauth/callback` && request.method === 'GET') return await callback(request, env);
     sameOrigin(request, env, !['GET', 'HEAD'].includes(request.method));
-    if (path === `${PREFIX}/oauth/start` && request.method === 'POST') return await start(request, env);
+    if (oauth?.[2] === 'start' && request.method === 'POST') return await start(env, oauth[1]);
+    const providers = cloudProviders(env);
     let account;
     try { account = await auth(request, env); }
     catch (error) {
-      if (path === `${PREFIX}/status` && request.method === 'GET' && error.status === 401) return response({enabled: true, account: null, limits: LIMITS});
+      if (path === `${PREFIX}/status` && request.method === 'GET' && error.status === 401) return response({enabled: true, providers, account: null, limits: LIMITS});
       throw error;
     }
-    if (path === `${PREFIX}/status` && request.method === 'GET') return response({enabled: true, account: {login: account.login, deleting: Boolean(account.deleting)}, limits: LIMITS});
+    if (path === `${PREFIX}/status` && request.method === 'GET') return response({enabled: true, providers, account: {
+      provider: account.provider, name: account.display_name, deleting: Boolean(account.deleting)}, limits: LIMITS});
     if (path === `${PREFIX}/logout` && request.method === 'POST') {
-      await env.CLOUD_DB.prepare('DELETE FROM cloud_sessions WHERE token = ?').bind(await hash(cookies(request, SESSION))).run();
+      await env.DB.prepare('DELETE FROM cloud_sessions WHERE token = ?').bind(await hash(cookies(request, SESSION))).run();
       return response({signedOut: true}, 200, {'Set-Cookie': cookie(SESSION, '', 0)});
     }
-    if (path === `${PREFIX}/account` && request.method === 'DELETE') return await deleteAccount(env, account.owner);
+    if (path === `${PREFIX}/account` && request.method === 'DELETE') return await deleteAccount(env, account);
     const match = path.match(/^\/api\/cloud\/projects(?:\/([^/]+))?$/);
     if (match) return await projects(request, env, account, match[1]);
     return response({error: 'not_found'}, 404);

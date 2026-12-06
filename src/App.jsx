@@ -157,7 +157,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
   <NativeSelect wrapperClassName="datasetPicker w-[280px] max-w-[300px]" className="pl-9" prefix={<Database aria-hidden="true"/>} aria-label="데이터셋 선택" value={entry?.key??'local'} onChange={e=>choose(e.target.value)}>{catalog.map(c=><option key={c.key} value={c.key}>{c.graph.name}</option>)}{local&&<option value="local">{local.name} (내 CSV)</option>}</NativeSelect>
   <div className="topActions ml-auto flex min-w-0 items-center gap-1.5">
    <Button variant="outline" className="searchTrigger w-64 justify-start gap-2 rounded-full bg-background px-3.5 font-normal text-muted-foreground shadow-none hover:text-foreground" onClick={()=>showPalette(true)} aria-label="명령과 노드 검색" aria-keyshortcuts={isMac?'Meta+K':'Control+K'}><Search aria-hidden="true"/><span className="searchHint flex-1 text-left">검색과 명령</span><Kbd className="kbd">{kbd}</Kbd></Button>
-   {import.meta.env.VITE_PRIVATE_PROJECTS==='true'&&<CloudMenu getSnapshot={()=>({graph:g,view:getView()})} onRestore={onRestore}/>}
+   {import.meta.env.VITE_PRIVATE_PROJECTS!=='false'&&<CloudMenu getSnapshot={()=>({graph:g,view:getView()})} onRestore={onRestore}/>}
    <SessionMenu graph={g} getView={getView} onRestore={onRestore}/>
    <Tooltip content={`테마: ${themeLabels[theme.preference]}`}><Button variant="ghost" size="icon" className="rounded-full" onClick={theme.cycle} aria-label={`테마: ${themeLabels[theme.preference]}`}><ThemeIcon aria-hidden="true"/></Button></Tooltip>
    <Button className="csvButton rounded-full px-4" onClick={open} aria-label="CSV 열기"><Upload aria-hidden="true"/><span className="buttonLabel">CSV 열기</span></Button>

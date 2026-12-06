@@ -19,5 +19,15 @@
       "database_name": "netview-lab-usage",
       "database_id": "d59aac10-0aca-4504-a0e8-8972112e82c1"
     }
-  ]
+  ],
+  "r2_buckets": [
+    {
+      "binding": "CLOUD_BUCKET",
+      "bucket_name": "netview-cloud"
+    }
+  ],
+  "vars": {
+    "CLOUD_ENABLED": "false",
+    "CLOUD_ORIGIN": "https://netview.hwpark.net"
+  }
 }

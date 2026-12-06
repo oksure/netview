@@ -563,6 +563,17 @@ test('new release config has no Workers AI binding or embedded OpenRouter key', 
   assert.equal(config.d1_databases[0].binding, 'DB');
 });
 
+test('one shared D1 and one private bucket; cloud stays off and holds no secrets in config', async () => {
+  const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.deepEqual(config.d1_databases.map(d => [d.binding, d.database_name]), [['DB', 'netview-lab-usage']]);
+  assert.deepEqual(config.r2_buckets, [{ binding: 'CLOUD_BUCKET', bucket_name: 'netview-cloud' }]);
+  assert.notEqual(config.vars.CLOUD_ENABLED, 'true');
+  assert.equal(config.vars.CLOUD_ORIGIN, 'https://netview.hwpark.net');
+  // Provider client IDs and secrets are Worker secrets, set at deploy time, not repository config.
+  assert.deepEqual(Object.keys(config.vars).filter(key => /CLIENT/.test(key)), []);
+  assert.deepEqual(Object.keys(config.vars).filter(key => /SECRET|SALT|KEY|TOKEN/.test(key)), []);
+});
+
 test('the planner owns semantic mapping, including refusal, without a local intent whitelist', async t => {
   const { env, transport } = setup(t);
   for (const op of ['unsupported', 'outgoing', 'attributes']) {
@@ -742,6 +753,46 @@ test('migration 0004 widens the client cap to 500 and keeps current rows', async
   assert.throws(() => db.prepare('UPDATE ai_client_usage SET reserved = 501').run());
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name = 'ai_client_usage_500'").get().n, 0);
   db.close();
+});
+
+test('migration 0005 adds the cloud tables beside existing usage rows, is retry-safe and matches schema.sql', async () => {
+  const read = name => readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
+  const cloud = await read('0005_cloud_accounts.sql');
+  // Only CREATE statements; the bare BEGIN/END lines are trigger bodies, not transactions.
+  assert.doesNotMatch(cloud, /^\s*(?:BEGIN\s+(?:TRANSACTION|IMMEDIATE|EXCLUSIVE|DEFERRED)|BEGIN\s*;|COMMIT|ROLLBACK|DROP|ALTER|DELETE|UPDATE|INSERT)\b/im);
+  assert.equal(cloud.match(/^BEGIN$/gm).length, cloud.match(/^CREATE TRIGGER /gm).length);
+  assert.doesNotMatch(cloud.replace(/--.*$/gm, ''), /\bai_(?:daily|client)_usage\b/u, 'the cloud migration never touches inference tables');
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  // The live database's state: legacy table, then 0002 through 0004, with rows in use.
+  db.exec(legacySchema);
+  for (const name of ['0002_daily_cap_1000.sql', '0003_client_cap.sql', '0004_client_cap_500.sql']) db.exec(await read(name));
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-06', 321);
+  db.prepare('INSERT INTO ai_client_usage VALUES (?, ?, ?)').run('2026-12-06', 'b'.repeat(64), 7);
+  const usage = () => JSON.stringify([db.prepare('SELECT * FROM ai_daily_usage').all(), db.prepare('SELECT * FROM ai_client_usage').all()]);
+  const before = usage();
+  db.exec(cloud);
+  db.exec(cloud);
+  assert.equal(usage(), before, 'existing usage rows are kept');
+  const objects = d => d.prepare("SELECT type, name, sql FROM sqlite_schema WHERE name LIKE 'cloud%' ORDER BY name").all()
+    .map(r => [r.type, r.name, r.sql.replace(/\s+/g, ' ')]);
+  const fresh = new DatabaseSync(':memory:');
+  fresh.exec(schema);
+  assert.deepEqual(objects(db), objects(fresh), 'schema.sql and migration 0005 define the same cloud objects');
+  assert.deepEqual(objects(db).filter(o => o[0] === 'table').map(o => o[1]),
+    ['cloud_accounts', 'cloud_daily_writes', 'cloud_oauth', 'cloud_projects', 'cloud_sessions']);
+  assert.deepEqual(db.prepare('PRAGMA table_info(cloud_accounts)').all().map(r => r.name),
+    ['owner', 'provider', 'provider_subject', 'display_name', 'deleting', 'mutation']);
+  const add = db.prepare('INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, ?, ?, ?)');
+  add.run(crypto.randomUUID(), 'github', '42', 'octo');
+  add.run(crypto.randomUUID(), 'google', '42', '');
+  assert.throws(() => add.run(crypto.randomUUID(), 'google', '42', 'dup'), /UNIQUE/);
+  assert.throws(() => add.run(crypto.randomUUID(), 'email', 'a@example.invalid', 'x'), /CHECK/);
+  assert.throws(() => add.run('42', 'github', '43', 'provider id as owner'), /CHECK/);
+  assert.throws(() => add.run(crypto.randomUUID(), 'github', '44', 'x'.repeat(101)), /CHECK/);
+  assert.throws(() => db.prepare("UPDATE cloud_accounts SET provider = 'google' WHERE provider_subject = '42' AND provider = 'github'").run(), /cloud_immutable/);
+  db.prepare("UPDATE cloud_accounts SET display_name = 'renamed' WHERE provider = 'github'").run();
+  db.close(); fresh.close();
 });
 
 test('fresh schema and the migrated table share the same 500 bound', async () => {

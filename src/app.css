@@ -25,9 +25,9 @@
   .app{height:auto;min-height:100dvh}
   .topDivider{display:none}
   .datasetPicker{flex:1 1 auto;width:auto;min-width:0}
-  .sessionTrigger,.searchTrigger{width:36px;padding:0;justify-content:center}
+  .sessionTrigger,.cloudTrigger,.searchTrigger{width:36px;padding:0;justify-content:center}
   .searchTrigger .kbd{display:none}
-  .sessionTrigger .buttonLabel{display:none}
+  .sessionTrigger .buttonLabel,.cloudTrigger .buttonLabel{display:none}
   .workspace{grid-template-columns:minmax(0,1fr) 300px;grid-template-areas:"center inspector" "library library"}
   .center{grid-area:center;height:calc(100dvh - 66px);min-height:520px;margin:0 0 10px 10px}
   .inspector{grid-area:inspector;height:calc(100dvh - 56px);min-height:520px}
@@ -39,7 +39,7 @@
   .badge,.buttonLabel,.searchHint,.kbd{display:none}
   .datasetPicker{flex:1;width:auto;max-width:none}
   .topActions{margin-left:0;gap:4px}
-  .csvButton,.searchTrigger,.sessionTrigger{width:36px;padding:0;justify-content:center}
+  .csvButton,.searchTrigger,.sessionTrigger,.cloudTrigger{width:36px;padding:0;justify-content:center}
   .workspace{grid-template-columns:minmax(0,1fr);grid-template-areas:"center" "inspector" "library"}
   .center{height:62dvh;min-height:400px;margin:0 10px 4px}
   .inspector{height:auto;min-height:0;padding-top:8px}
