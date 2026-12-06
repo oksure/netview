@@ -332,6 +332,16 @@ test('PNG captures the supplied actual canvas, preserving dimensions and handlin
   await assert.rejects(canvasPng({...canvas, toBlob() { throw Error('tainted'); }}), /cannot be exported/);
 });
 
+test('PNG export flattens the transparent canvas onto the given background', async () => {
+  const png = new Blob(['flat pixels'], {type: 'image/png'}), ops = [];
+  const flat = {getContext: () => ({set fillStyle(v) { ops.push(['fill', v]); }, fillRect: (...a) => ops.push(['rect', ...a]),
+    drawImage: (source, x, y) => ops.push(['draw', source, x, y])}), toBlob(callback) { ops.push(['blob', this.width, this.height]); callback(png); }};
+  const canvas = {width: 800, height: 600, ownerDocument: {createElement: tag => (ops.push(['create', tag]), flat)},
+    toBlob() { throw Error('the transparent source must not be exported directly'); }};
+  assert.equal(await canvasPng(canvas, '#0c1119'), png);
+  assert.deepEqual(ops, [['create', 'canvas'], ['fill', '#0c1119'], ['rect', 0, 0, 800, 600], ['draw', canvas, 0, 0], ['blob', 800, 600]]);
+});
+
 test('canvas selection excludes hidden graph and force-graph picking canvases', () => {
   const prior = globalThis.getComputedStyle;
   globalThis.getComputedStyle = canvas => canvas.style;

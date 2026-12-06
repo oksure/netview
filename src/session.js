@@ -336,19 +336,20 @@ export function visibleCanvas(root = document) {
   }) ?? null;
 }
 
-export function canvasPng(canvas) {
+export function canvasPng(canvas, background = '') {
   if (!canvas || canvas.width <= 0 || canvas.height <= 0) return Promise.reject(new Error('Open the graph view before exporting PNG.'));
   if (canvas.width * canvas.height > 32 * 1024 * 1024) return Promise.reject(new Error('Canvas is too large to export.'));
   return new Promise((resolve, reject) => {
     try {
-      // The live canvas is transparent; flatten it onto the themed background.
-      const background = getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim() || 'white';
-      const flat = document.createElement('canvas');
-      flat.width = canvas.width; flat.height = canvas.height;
-      const ctx = flat.getContext('2d');
-      ctx.fillStyle = background; ctx.fillRect(0, 0, flat.width, flat.height);
-      ctx.drawImage(canvas, 0, 0);
-      canvas = flat;
+      // The live canvas is transparent; flatten it onto the themed background when one is given.
+      if (background) {
+        const flat = canvas.ownerDocument.createElement('canvas');
+        flat.width = canvas.width; flat.height = canvas.height;
+        const ctx = flat.getContext('2d');
+        ctx.fillStyle = background; ctx.fillRect(0, 0, flat.width, flat.height);
+        ctx.drawImage(canvas, 0, 0);
+        canvas = flat;
+      }
       canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG export failed.')), 'image/png');
     } catch { reject(new Error('The visible canvas cannot be exported.')); }
   });

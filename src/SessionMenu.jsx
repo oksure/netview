@@ -94,7 +94,7 @@ export default function SessionMenu({graph, getView, onRestore}) {
       </div>
       <div className="sessionSectionTitle">내보내기</div>
       <div className="sessionCommands">
-        <button type="button" disabled={busy} onClick={() => run(async () => downloadBlob(await canvasPng(visibleCanvas()), 'network-view.png'), '현재 그래프 PNG를 내보냈습니다.')}><ImageDown size={16}/>현재 화면 PNG</button>
+        <button type="button" disabled={busy} onClick={() => run(async () => downloadBlob(await canvasPng(visibleCanvas(), getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim() || 'white'), 'network-view.png'), '현재 그래프 PNG를 내보냈습니다.')}><ImageDown size={16}/>현재 화면 PNG</button>
         <button type="button" disabled={busy} onClick={() => run(() => downloadText(graphCsv(graph, 'nodes'), 'network-nodes.csv', 'text/csv;charset=utf-8'), '노드 CSV를 내보냈습니다.')}><Table2 size={16}/>노드 CSV</button>
         <button type="button" disabled={busy} onClick={() => run(() => downloadText(graphCsv(graph, 'edges'), 'network-edges.csv', 'text/csv;charset=utf-8'), '엣지 CSV를 내보냈습니다.')}><Table2 size={16}/>엣지 CSV</button>
       </div>
