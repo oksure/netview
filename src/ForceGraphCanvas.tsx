@@ -165,6 +165,32 @@ export default function ForceGraphCanvas({
   dimsRef.current = dims;
   // Fit the graph into the part of the canvas that the toolbar, legend and buttons
   // (elements marked data-overlay) leave free, so no node ends up under them.
+  // Camera moves are one app-owned animation of centre and zoom together. Two library tweens
+  // (zoom and centerAt) running at once interleave differently from browser to browser, and
+  // nothing could stop them when the user grabbed the canvas half way.
+  const cameraFrame = useRef(0);
+  const cancelCamera = useCallback(() => {
+    if (cameraFrame.current) cancelAnimationFrame(cameraFrame.current);
+    cameraFrame.current = 0;
+  }, []);
+  const moveCamera = useCallback((target: {x: number; y: number; k: number}, ms: number) => {
+    const fg = fgRef.current;
+    if (!fg) return;
+    cancelCamera();
+    const start = performance.now();
+    animatingUntil.current = start + ms + 60;
+    if (ms <= 0) { fg.zoom(target.k); fg.centerAt(target.x, target.y); return; }
+    const from = {...fg.centerAt(), k: fg.zoom()};
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / ms), e = 1 - (1 - t) * (1 - t);
+      fg.zoom(from.k * Math.pow(target.k / from.k, e));
+      fg.centerAt(from.x + (target.x - from.x) * e, from.y + (target.y - from.y) * e);
+      cameraFrame.current = t < 1 ? requestAnimationFrame(step) : 0;
+    };
+    cameraFrame.current = requestAnimationFrame(step);
+  }, [cancelCamera]);
+  useEffect(() => cancelCamera, [cancelCamera]);
+
   const smoothFit = useCallback((ms: number) => {
     const fg = fgRef.current, box = fg?.getGraphBbox?.();
     const {width, height} = dimsRef.current;
@@ -176,10 +202,8 @@ export default function ForceGraphCanvas({
     // centerAt names the graph point at the screen centre; shift it so the box centres in the free area.
     const x = (box.x[0] + box.x[1]) / 2 + (width / 2 - (left + areaW / 2)) / k;
     const y = (box.y[0] + box.y[1]) / 2 + (height / 2 - (top + areaH / 2)) / k;
-    animatingUntil.current = performance.now() + ms + 60;
-    fg.zoom(k, ms);
-    fg.centerAt(x, y, ms);
-  }, []);
+    moveCamera({x, y, k}, ms);
+  }, [moveCamera]);
   // Fit now and keep fitting while the layout settles, until the user pans or zooms.
   const refit = useCallback((ms: number) => {
     camera.reset();
@@ -309,14 +333,6 @@ export default function ForceGraphCanvas({
     };
   }, [layoutData, visibleGroups]);
 
-  // A1: Hover highlight
-  const handleNodeHover = useCallback((node: GraphNode | null) => {
-    setHoverNodeId(node ? node.id : null);
-    if (containerRef.current) {
-      containerRef.current.style.cursor = node ? "pointer" : "default";
-    }
-  }, []);
-
   // Selection highlights a node without replacing a deliberately panned camera.
   const handleNodeClick = useCallback((node: GraphNode) => {
     onNodeClick?.(node);
@@ -375,6 +391,7 @@ export default function ForceGraphCanvas({
     setDragging(true);
     releaseHeld();
     if (physicsRef.current.mode !== "force" || physicsRef.current.frozen) return;
+    setReplayHeld(false);
     const near = new Set([node.id]);
     let ring = [node.id];
     for (let hop = 0; hop < 2; hop++) {
@@ -392,8 +409,8 @@ export default function ForceGraphCanvas({
   const handleNodeDragEnd = useCallback((node: GraphNode) => {
     draggingRef.current = false;
     setDragging(false);
-    // force-graph already keeps the simulation cooling after a drag; reheating here
-    // would throw every other node around.
+    // No reheat here: the layout is already warm from the drag and cools from 0.3 or below
+    // (see the drag warmth below). A full reheat would throw the neighbourhood around.
     store.pin(node);
     setReplayHeld(false);
     publishPins();
@@ -438,7 +455,10 @@ export default function ForceGraphCanvas({
   }, [dims, filteredData.nodes, fitGeometry, camera]);
 
   const runningRef = useRef(true);
-  const handleEngineTick = useCallback(() => { runningRef.current = true; }, []);
+  const handleEngineTick = useCallback(() => {
+    runningRef.current = true;
+    if (hotRef.current && !draggingRef.current) { hotRef.current = false; setHot(false); }
+  }, []);
   const handleEngineStop = useCallback(() => {
     runningRef.current = false;
     if (!draggingRef.current) releaseHeld();
@@ -455,19 +475,22 @@ export default function ForceGraphCanvas({
     if (!fg || !node || camera.automaticFit || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return;
     const {x, y} = fg.graph2ScreenCoords(node.x, node.y), margin = 56;
     if (x < margin || x > dims.width - margin || y < margin + 40 || y > dims.height - margin)
-      fg.centerAt(node.x, node.y, 450);
-  }, [selectedNodeId, filteredData, camera, dims]);
+      moveCamera({x: node.x, y: node.y, k: fg.zoom()}, 450);
+  }, [selectedNodeId, filteredData, camera, dims, moveCamera]);
 
   // Read-only probe for browser tests: graph and screen positions, pins, camera, engine state.
   useEffect(() => {
     const probe = {
       nodes: () => filteredData.nodes.map(n => {
         const screen = fgRef.current?.graph2ScreenCoords(n.x ?? 0, n.y ?? 0) ?? {x: NaN, y: NaN};
-        return {id: n.id, label: String(n.label ?? n.name ?? n.id), x: n.x, y: n.y, sx: screen.x, sy: screen.y, pinned: store.pins.has(n.id)};
+        const r = (Number(n.size ?? 5) + (n.id === selectedNodeId || highlightNodeIds?.has(n.id) ? 3 : 0)) * (fgRef.current?.zoom() ?? 1);
+        return {id: n.id, label: String(n.label ?? n.name ?? n.id), x: n.x, y: n.y, sx: screen.x, sy: screen.y, r, pinned: store.pins.has(n.id)};
       }),
       links: () => filteredData.links.map(l => [getNodeId(l.source as GraphNode | string), getNodeId(l.target as GraphNode | string)]),
       camera: () => fgRef.current ? {...fgRef.current.centerAt(), k: fgRef.current.zoom()} : null,
       running: () => runningRef.current,
+      animating: () => cameraFrame.current !== 0 || performance.now() < animatingUntil.current,
+      dragging: () => draggingRef.current,
       size: () => ({...dims}),
     };
     (window as unknown as {__netviewGraph?: typeof probe}).__netviewGraph = probe;
@@ -475,11 +498,148 @@ export default function ForceGraphCanvas({
       const w = window as unknown as {__netviewGraph?: typeof probe};
       if (w.__netviewGraph === probe) delete w.__netviewGraph;
     };
-  }, [filteredData, store, dims]);
+  }, [filteredData, store, dims, selectedNodeId, highlightNodeIds]);
 
   const stopAutomaticFit = useCallback(() => {
     camera.stop();
-  }, [camera]);
+    cancelCamera();
+    animatingUntil.current = 0;
+  }, [camera, cancelCamera]);
+
+  // Pointer handling for nodes is computed here, not by force-graph. The library finds the node
+  // under the pointer by reading colours back from a hidden canvas that it repaints at most every
+  // 800 ms, so a press right after the layout or the camera moved hit an old position and panned
+  // instead (Firefox, mostly), and browsers that blur canvas read-back for privacy (Firefox with
+  // resistFingerprinting) could not select a node at all. Distance in graph space has neither
+  // problem. Presses on bare canvas still go to the library for panning and background clicks.
+  const pressRef = useRef<null | {node: GraphNode; pointerId: number; x: number; y: number; dx: number; dy: number; touch: boolean; moved: boolean}>(null);
+  const [tooltip, setTooltip] = useState<null | {x: number; y: number; text: string; left: boolean; up: boolean}>(null);
+  const physicsLive = mode === "force" && !frozen;
+
+  const localPoint = useCallback((e: {clientX: number; clientY: number}) => {
+    const r = containerRef.current?.getBoundingClientRect();
+    return {x: e.clientX - (r?.left ?? 0), y: e.clientY - (r?.top ?? 0)};
+  }, []);
+
+  const nodeAt = useCallback((sx: number, sy: number, touch: boolean): GraphNode | null => {
+    const fg = fgRef.current;
+    if (!fg) return null;
+    const g = fg.screen2GraphCoords(sx, sy), k = fg.zoom() || 1;
+    // Generous for fingers, but not so wide that a pan starting next to a node grabs it instead;
+    // never smaller on screen than a comfortable target, however far zoomed out.
+    const slack = (touch ? 10 : 3) / k, floor = (touch ? 14 : 7) / k;
+    let best: GraphNode | null = null, bestGap = Infinity;
+    for (const node of filteredData.nodes) {
+      if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) continue;
+      const r = Number(node.size ?? 5) + (node.id === selectedNodeId || highlightNodeIds?.has(node.id) ? 3 : 0);
+      const d = Math.hypot((node.x as number) - g.x, (node.y as number) - g.y);
+      if (d > Math.max(r + slack, floor)) continue;
+      if (d - r < bestGap) { best = node; bestGap = d - r; }
+    }
+    return best;
+  }, [filteredData.nodes, selectedNodeId, highlightNodeIds]);
+
+  const setHover = useCallback((node: GraphNode | null, at?: {x: number; y: number}) => {
+    setHoverNodeId(previous => previous === (node?.id ?? null) ? previous : node?.id ?? null);
+    if (containerRef.current) containerRef.current.style.cursor = node ? "pointer" : "";
+    setTooltip(node && at && showTooltip && !showLabels ? {x: at.x, y: at.y, text: String(node.name ?? node.label ?? node.id),
+      left: at.x > dimsRef.current.width / 2, up: at.y > dimsRef.current.height / 2} : null);
+  }, [showTooltip, showLabels]);
+
+  const endPress = useCallback((pointerId: number, click: boolean) => {
+    const press = pressRef.current;
+    if (!press || press.pointerId !== pointerId) return false;
+    pressRef.current = null;
+    try { containerRef.current?.releasePointerCapture(pointerId); } catch { /* already released */ }
+    if (press.moved) handleNodeDragEnd(press.node);
+    else if (click) handleNodeClick(press.node);
+    if (containerRef.current) containerRef.current.style.cursor = "";
+    return true;
+  }, [handleNodeDragEnd, handleNodeClick]);
+
+  // The view can change under a resting mouse (keyboard back, jump): drop a hover on a node that left it,
+  // or every other node would stay dimmed until the mouse moves.
+  useEffect(() => {
+    if (hoverNodeId != null && !filteredData.nodes.some(n => n.id === hoverNodeId)) setHover(null);
+  }, [filteredData.nodes, hoverNodeId, setHover]);
+
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    stopAutomaticFit();
+    const press = pressRef.current;
+    // A second finger turns a node press into nothing more than what has been done so far.
+    if (press) { if (press.pointerId !== e.pointerId) endPress(press.pointerId, false); return; }
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const p = localPoint(e), touch = e.pointerType !== "mouse";
+    const node = nodeAt(p.x, p.y, touch);
+    if (!node) return;
+    const g = fgRef.current.screen2GraphCoords(p.x, p.y);
+    pressRef.current = {node, pointerId: e.pointerId, x: p.x, y: p.y, dx: (node.x ?? 0) - g.x, dy: (node.y ?? 0) - g.y, touch, moved: false};
+    // Keep the press away from d3-zoom (no pan) and from force-graph's click handling.
+    e.stopPropagation();
+    e.preventDefault();
+    try { containerRef.current?.setPointerCapture(e.pointerId); } catch { /* synthetic events have no capture */ }
+    setTooltip(null);
+  }, [stopAutomaticFit, endPress, localPoint, nodeAt]);
+
+  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const press = pressRef.current, p = localPoint(e);
+    if (press && press.pointerId === e.pointerId) {
+      e.stopPropagation();
+      // A mouse whose button is already up missed its pointerup (released outside the window,
+      // focus switched away): end the press here instead of dragging on with no button held.
+      if (e.pointerType === "mouse" && e.buttons === 0) { endPress(e.pointerId, false); return; }
+      if (!press.moved) {
+        if (Math.hypot(p.x - press.x, p.y - press.y) < (press.touch ? 8 : 4)) return;
+        press.moved = true;
+        handleNodeDrag(press.node);
+        if (containerRef.current) containerRef.current.style.cursor = "grabbing";
+      }
+      const g = fgRef.current.screen2GraphCoords(p.x, p.y), node = press.node;
+      node.fx = node.x = g.x + press.dx;
+      node.fy = node.y = g.y + press.dy;
+      return;
+    }
+    if (press || e.pointerType !== "mouse" || e.buttons) return;
+    setHover(nodeAt(p.x, p.y, false), p);
+  }, [localPoint, handleNodeDrag, nodeAt, setHover, endPress]);
+
+  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (endPress(e.pointerId, true)) e.stopPropagation();
+  }, [endPress]);
+  const handlePointerCancel = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (endPress(e.pointerId, false)) e.stopPropagation();
+  }, [endPress]);
+
+  // d3-zoom listens for mousedown and touchstart, which follow pointerdown; keep a node press from them.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const block = (e: Event) => { if (pressRef.current) e.stopPropagation(); };
+    el.addEventListener("mousedown", block, true);
+    el.addEventListener("touchstart", block, {capture: true, passive: true});
+    return () => {
+      el.removeEventListener("mousedown", block, true);
+      el.removeEventListener("touchstart", block, true);
+    };
+  }, []);
+
+  // While a node is held, every frame reheats the layout (alpha 1) and a steep decay (0.7) brings
+  // that to 0.3 before the tick uses it: force-graph's own drag ran at alphaTarget 0.3, which it
+  // does not expose. At release nothing reheats; the steep decay stays for the one tick that may
+  // still carry a reheat, so the cool-down always starts at 0.3 or below and then follows the
+  // normal decay, whatever frame the finger or button came up in.
+  const [hot, setHot] = useState(false);
+  const hotRef = useRef(false);
+  useEffect(() => {
+    if (!dragging || !physicsLive) return;
+    hotRef.current = true;
+    setHot(true);
+    let frame = 0;
+    const warm = () => { fgRef.current?.d3ReheatSimulation(); frame = requestAnimationFrame(warm); };
+    // Start once the steep decay is in place: the first reheat must not tick at the normal decay.
+    frame = requestAnimationFrame(() => { frame = requestAnimationFrame(warm); });
+    return () => cancelAnimationFrame(frame);
+  }, [dragging, physicsLive]);
 
   const nodeCanvasObject = useCallback(
     (node: GraphNode, ctx: CanvasRenderingContext2D, globalScale: number) => {
@@ -567,8 +727,11 @@ export default function ForceGraphCanvas({
   );
 
   return (
-    <div ref={containerRef} className="w-full h-full" style={{ width: "100%", height: "100%", minHeight: 0 }}
-      onPointerDownCapture={stopAutomaticFit} onWheelCapture={stopAutomaticFit}>
+    <div ref={containerRef} className="w-full h-full" style={{ width: "100%", height: "100%", minHeight: 0, position: "relative", touchAction: "none" }}
+      onPointerDownCapture={handlePointerDown} onPointerMoveCapture={handlePointerMove}
+      onPointerUpCapture={handlePointerUp} onPointerCancelCapture={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
+      onPointerLeave={() => { if (!pressRef.current) setHover(null); }} onWheelCapture={stopAutomaticFit}>
       {hasDimensions && <ForceGraph2D
         ref={fgRef}
         graphData={filteredData as Parameters<typeof ForceGraph2D>[0]["graphData"]}
@@ -585,29 +748,24 @@ export default function ForceGraphCanvas({
         nodeCanvasObjectMode={() => "replace"}
         linkColor={showEdges ? linkColor as Parameters<typeof ForceGraph2D>[0]["linkColor"] : () => "rgba(0,0,0,0)"}
         linkWidth={showEdges ? linkWidth as Parameters<typeof ForceGraph2D>[0]["linkWidth"] : () => 0}
-        onNodeClick={(node) => handleNodeClick(node as GraphNode)}
-        onNodeHover={(node) => handleNodeHover(node as GraphNode | null)}
-        onNodeDrag={handleNodeDrag}
-        onNodeDragEnd={(node) => handleNodeDragEnd(node as GraphNode)}
+        // Nodes are found, clicked, hovered and dragged by the handlers on the wrapper above.
+        enablePointerInteraction={false}
+        enableNodeDrag={false}
+        autoPauseRedraw={!dragging}
         onBackgroundClick={handleBackgroundClick}
-        nodeLabel={(node) => {
-          // The canvas already draws the name; the tooltip is for hidden labels only, and
-          // never during a drag, where it would stay behind at the starting point.
-          if (!showTooltip || showLabels || dragging) return "";
-          const text = document.createElement("span");
-          text.textContent = String(node.name ?? node.label ?? node.id);
-          return text;
-        }}
         // Run until the layout has actually converged (alpha below d3AlphaMin), not for a
         // fixed tick count: a half-settled layout keeps moving the next time anything nudges it.
         cooldownTicks={mode === "force" && !frozen && !replayHeld ? 1200 : 0}
         d3AlphaMin={dragging ? 0 : 0.004}
+        d3AlphaDecay={hot ? 0.7 : 0.0228}
         onEngineStop={handleEngineStop}
         onEngineTick={handleEngineTick}
         minZoom={0.02}
         maxZoom={12}
         nodeId="id"
       />}
+      {tooltip && <div className="graphTooltip" role="tooltip" style={{left: tooltip.x, top: tooltip.y,
+        transform: `translate(${tooltip.left ? "calc(-100% - 12px)" : "12px"}, ${tooltip.up ? "calc(-100% - 12px)" : "12px"})`}}>{tooltip.text}</div>}
     </div>
   );
 }

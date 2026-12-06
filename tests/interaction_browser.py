@@ -5,7 +5,13 @@ every check is a number: drift after pinning, how far untouched nodes move when 
 is selected, whether the selected node and the whole graph are on screen.
 
   python tests/interaction_browser.py http://localhost:4391/ [--engine chromium|webkit|firefox|all]
-      [--monkey N] [--seed S] [--shots DIR]
+      [--monkey N] [--seed S] [--shots DIR] [--scale 1.25] [--touch] [--rfp]
+
+The URL must serve the app for any path (wrangler or the deployed Worker), or share_link
+falls back to serving the root page for the share address itself.
+--scale sets the device pixel ratio (Windows laptops often run at 1.25 or 1.5), --touch
+gives tablet and phone a touch screen (coarse pointer, tap and touch drag), and --rfp turns
+on Firefox's resistFingerprinting, which blurs canvas read-back.
 """
 import argparse, math, random, re, sys, time, zlib
 from pathlib import Path
@@ -20,7 +26,12 @@ ap.add_argument("--seed", type=int, default=7)
 ap.add_argument("--shots", type=Path)
 ap.add_argument("--only", default="", help="comma list of scenario names")
 ap.add_argument("--viewports", default="", help="comma list of viewports (default: all)")
-ap.add_argument("--trace", default="", help="node id to print after every monkey action")
+ap.add_argument("--trace", default="", help="node id (or \"camera\") to print after every monkey action")
+ap.add_argument("--scale", type=float, default=1.0, help="device pixel ratio")
+ap.add_argument("--touch", action="store_true", help="touch screen on tablet and phone")
+ap.add_argument("--rfp", action="store_true", help="Firefox privacy.resistFingerprinting")
+ap.add_argument("--share-fallback", default="static", choices=["static", "none"],
+                help="static: serve the root page for a 404 share address (plain static server); none: the server must")
 args = ap.parse_args()
 
 VIEWPORTS = {"desktop": (1440, 900), "laptop": (1280, 720), "tablet": (820, 1180), "phone": (390, 844)}
@@ -46,18 +57,24 @@ class Probe:
   def canvas_box(self):
     return self.page.locator(".plot canvas").first.bounding_box()
 
-  def settle(self, timeout=9.0, still=0.15):
-    """Wait until the engine stopped and no node moved more than `still` over 300 ms."""
+  def settle(self, timeout=16.0, still=0.15):
+    """Wait until the engine stopped, the camera is not animating and no node moved more than
+    `still` over 300 ms. force-graph's default cooldown is 15 s, so that bounds the wait."""
     end = time.time() + timeout
     prev = None
     while time.time() < end:
-      running = self.page.evaluate("() => window.__netviewGraph?.running()")
+      running = self.page.evaluate("() => window.__netviewGraph?.running() || window.__netviewGraph?.animating()")
       cur = self.nodes()
       if prev is not None and not running and max_move(prev, cur) <= still:
         return cur
       prev = cur
       self.page.wait_for_timeout(300)
-    raise AssertionError(f"layout did not settle in {timeout}s (last move {max_move(prev, self.nodes()):.2f})")
+    state = self.page.evaluate("() => ({running: window.__netviewGraph?.running(), animating: window.__netviewGraph?.animating(), dragging: window.__netviewGraph?.dragging()})")
+    raise AssertionError(f"layout did not settle in {timeout}s (last move {max_move(prev, self.nodes()):.2f}, {state})")
+
+  def still(self, timeout=5.0):
+    """Wait until no camera animation is running."""
+    self.page.wait_for_function("() => !window.__netviewGraph.animating()", timeout=timeout * 1000)
 
   def visible_fraction(self, ids=None, margin=0):
     nodes, s = self.nodes(), self.size()
@@ -78,7 +95,10 @@ class Probe:
           window.scrollTo(sx, window.scrollY + box.top + n.sy - window.innerHeight / 2);
           box = canvas.getBoundingClientRect();
         }
-        return document.elementFromPoint(box.left + n.sx, box.top + n.sy) === canvas;
+        // The centre and four points on the drawn disc must all be bare canvas.
+        const d = n.r > 2 ? n.r * 0.8 : 0;
+        return [[0, 0], [d, 0], [-d, 0], [0, d], [0, -d]].every(([dx, dy]) =>
+          document.elementFromPoint(box.left + n.sx + dx, box.top + n.sy + dy) === canvas);
       });
       window.scrollTo(sx, sy);
       return ok.length / Math.max(1, nodes.length);
@@ -102,7 +122,31 @@ def centroid(nodes, ids):
   return (sum(nodes[i]["x"] for i in ids) / len(ids), sum(nodes[i]["y"] for i in ids) / len(ids))
 
 
+def wheel(page, dy):
+  """Scroll the wheel at the mouse position; mobile WebKit has no wheel, so send the event itself."""
+  try:
+    page.mouse.wheel(0, dy)
+  except Exception:
+    page.evaluate("""([dy]) => {
+      const p = window.__lastPointer || [innerWidth / 2, innerHeight / 2];
+      const target = document.elementFromPoint(p[0], p[1]);
+      if (target) target.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: dy, deltaMode: 0, clientX: p[0], clientY: p[1], bubbles: true, cancelable: true}));
+    }""", [dy])
+
+
+def move(page, x, y):
+  """Move the mouse and remember where, for the wheel fallback."""
+  page.mouse.move(x, y)
+  page.evaluate("([x, y]) => { window.__lastPointer = [x, y]; }", [x, y])
+
+
 def drag(page, x, y, dx, dy, steps=14):
+  # Let go inside the window: a button released outside the viewport never reaches the page
+  # under automation (Firefox), which would leave the press open.
+  vw, vh = page.viewport_size["width"], page.viewport_size["height"]
+  dx = max(8 - x, min(vw - 8 - x, dx))
+  dy = max(8 - y, min(vh - 8 - y, dy))
   page.mouse.move(x, y)
   page.wait_for_timeout(80)
   page.mouse.down()
@@ -204,11 +248,19 @@ def sc_pin_drift(page, vp):
   x, y = probe.page_xy(b)
   drag(page, x, y, 120, -30)
   after = probe.settle()
-  free = [k for k, n in after.items() if not n["pinned"]]
+  # Neighbours of a dragged node are meant to follow it; the drift worth catching is in the rest.
+  adj = {}
+  for s_, t in page.evaluate("() => window.__netviewGraph.links()"):
+    adj.setdefault(s_, set()).add(t); adj.setdefault(t, set()).add(s_)
+  near = set()
+  for d in (a, b):
+    ring = {d} | adj.get(d, set())
+    near |= ring | {k for n in ring for k in adj.get(n, ())}
+  free = [k for k, n in after.items() if not n["pinned"] and k not in near] or [k for k, n in after.items() if not n["pinned"]]
   # Pinned nodes stay exactly where they were dropped.
   check("pin holds", math.dist((after[a]["x"], after[a]["y"]), (pin_a["x"], pin_a["y"])) < 0.01,
         f"{a} moved {math.dist((after[a]['x'], after[a]['y']), (pin_a['x'], pin_a['y'])):.2f}")
-  # The cloud of free nodes stays where it was; forceCenter used to push it away from the pins.
+  # The rest of the free cloud stays where it was; forceCenter used to push it away from the pins.
   shift = math.dist(centroid(before, free), centroid(after, free))
   check("free centroid stays", shift < 25, f"free nodes' centroid moved {shift:.1f}")
   # And it stays put afterwards: no slow drift.
@@ -227,11 +279,17 @@ def sc_drag_does_not_shake(page, vp):
   drag(page, x, y, 60, 40)
   after = probe.settle()
   links = page.evaluate("() => window.__netviewGraph.links()")
-  near = {t for s_, t in links if s_ == a} | {s_ for s_, t in links if t == a}
+  adj = {}
+  for s_, t in links:
+    adj.setdefault(s_, set()).add(t); adj.setdefault(t, set()).add(s_)
+  near = adj.get(a, set())
+  two = {a} | near | {k for n in near for k in adj.get(n, ())}
   move = lambda k: math.dist((before[k]["x"], before[k]["y"]), (after[k]["x"], after[k]["y"]))
+  far = [move(k) for k in before if k not in two]
+  worst = max(far, default=0)
+  check("nodes beyond two hops stay", worst < 1, f"largest move beyond two hops {worst:.2f}")
   others = sorted(move(k) for k in before if k != a and k not in near)
-  median = others[len(others) // 2]
-  check("far nodes stay", median < 1, f"median move of non-neighbours {median:.1f}")
+  median = others[len(others) // 2] if others else 0
   # The engine is alive: the dragged node's neighbours follow it.
   follow = max((move(k) for k in near), default=0)
   check("neighbours follow", not near or follow > 1, f"largest neighbour move {follow:.2f}")
@@ -245,11 +303,11 @@ def sc_select_keeps_layout(page, vp):
   if vp != "phone":
     page.locator(".nodeList button").nth(5).click()
   else:
-    page.locator(".peers button").first.click()
+    page.locator(".peers [data-peer]").first.click()
   page.wait_for_timeout(1500)
   after = probe.nodes()
   check("no layout change on select", max_move(before, after) < 0.5, f"moved {max_move(before, after):.2f}")
-  page.locator(".peers button").first.click()
+  page.locator(".peers [data-peer]").first.click()
   page.wait_for_timeout(1500)
   again = probe.nodes()
   check("no layout change on peer", max_move(after, again) < 0.5, f"moved {max_move(after, again):.2f}")
@@ -262,19 +320,24 @@ def sc_offscreen_selection_pans(page, vp):
   probe.settle()
   box = probe.canvas_box()
   cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-  page.mouse.move(cx, cy)
+  move(page, cx, cy)
   for _ in range(8):
-    page.mouse.wheel(0, -400)
+    wheel(page, -400)
     page.wait_for_timeout(60)
   page.wait_for_timeout(400)
   nodes = probe.nodes()
-  off = [k for k in nodes if not probe.on_screen(k, 60)]
+  labels = [n["label"] for n in nodes.values()]
+  # A label that starts another label would let the palette pick the longer one.
+  off = [k for k in nodes if not probe.on_screen(k, 60)
+         and not any(o != nodes[k]["label"] and o.startswith(nodes[k]["label"]) for o in labels)]
   check("zoom pushed nodes off screen", off, "nothing off screen after zooming in")
   target = off[0]
   page.keyboard.press("Control+k")
   page.get_by_role("combobox", name="명령과 노드 검색").fill(nodes[target]["label"])
   page.keyboard.press("Enter")
-  page.wait_for_timeout(900)
+  expect(page.get_by_test_id("focus")).to_have_text(nodes[target]["label"])
+  page.wait_for_timeout(100)
+  probe.still()
   check("selected node on screen", probe.on_screen(target, 30), f"{target} at {probe.nodes()[target]['sx']:.0f},{probe.nodes()[target]['sy']:.0f}")
   return f"panned to {target}"
 
@@ -285,13 +348,13 @@ def sc_home(page, vp):
   start = focus_text(page)
   page.get_by_role("combobox", name="탐색 범위").select_option("ego")
   for i in range(3):
-    page.locator(".peers button").nth(i).click()
+    page.locator(".peers [data-peer]").nth(i).click()
     page.wait_for_timeout(300)
   page.get_by_role("combobox", name="레이아웃").select_option("circle")
   box = probe.canvas_box()
-  page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+  move(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
   for _ in range(6):
-    page.mouse.wheel(0, -500)
+    wheel(page, -500)
   check("wandered", focus_text(page) != start)
   page.get_by_role("button", name="처음 화면").click()
   expect(page.get_by_test_id("focus")).to_have_text(start)
@@ -303,7 +366,7 @@ def sc_home(page, vp):
   check("whole graph visible and uncovered after home", frac == 1, f"{frac:.0%} visible")
   expect(page.get_by_role("button", name="이전 노드")).to_be_disabled()
   # The keyboard shortcut does the same.
-  page.locator(".peers button").first.click()
+  page.locator(".peers [data-peer]").first.click()
   page.evaluate("document.activeElement && document.activeElement.blur()")
   page.keyboard.press("h")
   expect(page.get_by_test_id("focus")).to_have_text(start)
@@ -316,12 +379,12 @@ def sc_ego_refits(page, vp):
   page.get_by_role("combobox", name="탐색 범위").select_option("ego")
   probe.settle()
   box = probe.canvas_box()
-  page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+  move(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
   for _ in range(6):
-    page.mouse.wheel(0, -500)
+    wheel(page, -500)
   page.wait_for_timeout(300)
   for i in (0, 1, 2):
-    page.locator(".peers button").nth(i).click()
+    page.locator(".peers [data-peer]").nth(i).click()
     probe.settle()
     page.wait_for_timeout(450)
     frac = probe.uncovered_fraction()
@@ -338,15 +401,16 @@ def sc_fit_button(page, vp):
   box = probe.canvas_box()
   x, y = empty_canvas_point(probe)
   drag(page, x, y, box["width"] * 0.5, -box["height"] * 0.4)
-  page.mouse.move(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
+  move(page, box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
   for _ in range(15):
     if probe.visible_fraction() < 0.7:
       break
-    page.mouse.wheel(0, -500)
+    wheel(page, -500)
     page.wait_for_timeout(120)
   check("view is lost", probe.visible_fraction() < 1, f"{probe.visible_fraction():.0%} still visible")
   page.get_by_role("button", name="화면 맞춤").click()
-  page.wait_for_timeout(700)
+  page.wait_for_timeout(100)
+  probe.still()
   frac = probe.uncovered_fraction()
   check("fit shows everything, nothing under the overlays", frac == 1, f"{frac:.0%} visible")
   # Fit is not a tiny graph in a corner: it fills the space the overlays leave free.
@@ -382,7 +446,7 @@ def sc_datasets_first_screen(page, vp):
     picker.select_option(key)
     page.wait_for_timeout(200)
     probe.ready()
-    nodes = probe.settle(timeout=14)
+    nodes = probe.settle()
     page.wait_for_timeout(500)
     frac = probe.uncovered_fraction()
     check(f"{key}: all nodes finite", all(math.isfinite(n["x"]) and math.isfinite(n["y"]) for n in nodes.values()))
@@ -428,6 +492,13 @@ def sc_share_link(page, vp):
   page.route("**/api/share/alice/paper-2026", lambda r: r.fulfill(status=200, body=json.dumps(snap),
              headers={"Content-Type": "application/json", "X-NetView-Name": "Lab%20network"}))
   page.route("**/api/share/alice/gone", lambda r: r.fulfill(status=404, json={"error": "share_not_found"}))
+  # Without the Worker's single-page fallback, serve the root page for the share address.
+  root = args.url.rstrip("/") + "/"
+  def share_document(r):
+    real = r.fetch()
+    # Only a plain static server answers 404 here; the Worker's own answer is what is tested.
+    r.fulfill(response=r.fetch(url=root) if real.status == 404 and "static" in args.share_fallback else real)
+  page.route(re.compile(r"^https?://[^/]+/alice/[^/]+$"), share_document)
   page.goto(args.url.rstrip("/") + "/alice/paper-2026", wait_until="networkidle")
   banner = page.locator(".shareBanner")
   expect(banner).to_contain_text("alice")
@@ -448,7 +519,129 @@ def sc_share_link(page, vp):
   return "ok"
 
 
-SCENARIOS = {f.__name__[3:]: f for f in [sc_share_link, sc_ai_sign_in_gate, sc_pin_drift, sc_drag_does_not_shake, sc_select_keeps_layout,
+def sc_click_selects(page, vp):
+  """A click on a node selects it, including right after the camera moved under it."""
+  probe = open_app(page)
+  probe.settle()
+  box = probe.canvas_box()
+  out = []
+  for i, label in enumerate(["after settle", "right after zoom"]):
+    if i:
+      move(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+      wheel(page, -200)
+      page.wait_for_timeout(30)
+    nodes = probe.nodes()
+    k = free_node_far_from(probe, nodes, set())
+    x, y = probe.page_xy(k)
+    page.mouse.click(x, y)
+    expect(page.get_by_test_id("focus")).to_have_text(nodes[k]["label"])
+    out.append(label)
+  return ", ".join(out)
+
+
+def touch_drag_js(page, x, y, dx, dy, steps=12):
+  """A one-finger drag as pointer events of type touch (the path phones and tablets take)."""
+  page.evaluate("""async ([x, y, dx, dy, steps]) => {
+    const fire = (type, px, py) => document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, {
+      pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: px, clientY: py, buttons: type === 'pointerup' ? 0 : 1,
+      bubbles: true, cancelable: true, composed: true}));
+    const frame = () => new Promise(r => requestAnimationFrame(() => r()));
+    fire('pointerdown', x, y);
+    for (let i = 1; i <= steps; i++) { await frame(); fire('pointermove', x + dx * i / steps, y + dy * i / steps); }
+    await frame();
+    fire('pointerup', x + dx, y + dy);
+  }""", [x, y, dx, dy, steps])
+
+
+def sc_touch_drag(page, vp):
+  """A finger drags a node and pins it; the finger's wider target reaches a node a mouse would miss."""
+  probe = open_app(page)
+  before = probe.settle()
+  a = free_node_far_from(probe, before, set())
+  # Beyond the mouse reach (disc + 3 px, at least 7 px) and inside the finger reach (+10 px, at least 14 px).
+  off = max(before[a]["r"] + 3, 7) + 4
+  lonely = [k for k in before if not before[k]["pinned"] and all(
+    math.dist((before[k]["sx"], before[k]["sy"]), (o["sx"], o["sy"])) > off + 30 for j, o in before.items() if j != k)]
+  if lonely:
+    a = lonely[0]
+  x, y = probe.page_xy(a)
+  # A mouse pressed there grabs bare canvas: the node itself stays put.
+  drag(page, x + off, y, -40, 0)
+  probe.settle()
+  mouse = probe.nodes()[a]
+  check("mouse misses beyond its reach", not mouse["pinned"] and math.dist((before[a]["x"], before[a]["y"]), (mouse["x"], mouse["y"])) < 1,
+        f"{a} grabbed by a mouse {off:.0f} px off centre")
+  before = probe.nodes()
+  x, y = probe.page_xy(a)
+  touch_drag_js(page, x + off, y, -60, 30)
+  page.wait_for_timeout(100)
+  after = probe.nodes()
+  moved = math.dist((before[a]["x"], before[a]["y"]), (after[a]["x"], after[a]["y"]))
+  check("finger moved the node", moved > 10, f"{a} moved {moved:.1f}")
+  check("finger pinned the node", after[a]["pinned"], a)
+  return f"moved {moved:.0f}"
+
+
+def sc_finger_drag(page, vp):
+  """A real one-finger drag (touchstart and pointer events from the browser's own touch input) moves and
+  pins the node while the camera stays put: d3-zoom must not pan under the finger."""
+  if not args.touch or vp in ("desktop", "laptop"):
+    return "skipped (no touch screen)"
+  if page.context.browser.browser_type.name != "chromium":
+    return "skipped (real touch input needs Chromium's CDP)"
+  probe = open_app(page)
+  before = probe.settle()
+  a = free_node_far_from(probe, before, set())
+  x, y = probe.page_xy(a)
+  cam = probe.camera()
+  cdp = page.context.new_cdp_session(page)
+  touch = lambda kind, px, py: cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [] if kind == "touchEnd" else [{"x": px, "y": py, "id": 1}]})
+  touch("touchStart", x, y)
+  for i in range(1, 13):
+    page.wait_for_timeout(16)
+    touch("touchMove", x - 60 * i / 12, y + 30 * i / 12)
+  touch("touchEnd", 0, 0)
+  page.wait_for_timeout(150)
+  after = probe.nodes()
+  moved = math.dist((before[a]["x"], before[a]["y"]), (after[a]["x"], after[a]["y"]))
+  check("finger moved the node", moved > 10, f"{a} moved {moved:.1f}")
+  check("finger pinned the node", after[a]["pinned"], a)
+  cam2 = probe.camera()
+  still = cam and cam2 and math.dist((cam["x"], cam["y"]), (cam2["x"], cam2["y"])) * cam["k"] < 1 and abs(cam2["k"] - cam["k"]) < 1e-3
+  check("camera stayed put under the finger", still, f"{cam} -> {cam2}")
+  return f"moved {moved:.0f}"
+
+
+def sc_menu_closes_on_node(page, vp):
+  """An open session menu closes when the user presses a node (the canvas keeps node presses from
+  bubbling, so the menu must listen in the capture phase)."""
+  probe = open_app(page)
+  nodes = probe.settle()
+  page.get_by_role("button", name="세션 및 내보내기").click()
+  expect(page.locator(".sessionPanel")).to_be_visible()
+  bare = [k for k in nodes if page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.tagName", list(probe.page_xy(k))) == "CANVAS"]
+  if not bare:
+    return "skipped (menu covers every node)"
+  x, y = probe.page_xy(bare[0])
+  page.mouse.click(x, y)
+  expect(page.locator(".sessionPanel")).to_have_count(0)
+  return "ok"
+
+
+def sc_tap_selects(page, vp):
+  """On a touch screen a tap on a node selects it."""
+  if not args.touch or vp in ("desktop", "laptop"):
+    return "skipped (no touch screen)"
+  probe = open_app(page)
+  nodes = probe.settle()
+  k = free_node_far_from(probe, nodes, set())
+  x, y = probe.page_xy(k)
+  page.touchscreen.tap(x, y)
+  expect(page.get_by_test_id("focus")).to_have_text(nodes[k]["label"])
+  return "ok"
+
+
+SCENARIOS = {f.__name__[3:]: f for f in [sc_click_selects, sc_touch_drag, sc_finger_drag, sc_menu_closes_on_node, sc_tap_selects, sc_share_link, sc_ai_sign_in_gate, sc_pin_drift, sc_drag_does_not_shake, sc_select_keeps_layout,
              sc_offscreen_selection_pans, sc_home, sc_ego_refits, sc_fit_button, sc_unpin_all, sc_datasets_first_screen]}
 
 
@@ -485,7 +678,7 @@ def monkey(page, vp, steps, seed):
       if nodes[moved]["pinned"]: pins[moved] = nodes[moved]
       return f"drag {moved}"
   def act_peer():
-    b = page.locator(".peers button")
+    b = page.locator(".peers [data-peer]")
     if b.count():
       b.nth(rnd.randrange(min(5, b.count()))).click(); return "peer"
   def act_list():
@@ -503,12 +696,20 @@ def monkey(page, vp, steps, seed):
   def act_fit():
     page.get_by_role("button", name="화면 맞춤").click(); return "fit"
   def act_zoom():
-    box = probe.canvas_box(); page.mouse.move(box["x"] + rnd.random() * box["width"], box["y"] + 60 + rnd.random() * (box["height"] - 120))
-    page.mouse.wheel(0, rnd.choice([-1, 1]) * rnd.randint(100, 600)); return "zoom"
+    box, vh = probe.canvas_box(), page.viewport_size["height"]
+    move(page, box["x"] + rnd.random() * box["width"], min(vh - 20, box["y"] + 60 + rnd.random() * (box["height"] - 120)))
+    wheel(page, rnd.choice([-1, 1]) * rnd.randint(100, 600)); return "zoom"
   def act_pan():
-    box = probe.canvas_box()
-    x, y = box["x"] + 8, box["y"] + box["height"] - 8
-    drag(page, x, y, rnd.randint(-100, 100), rnd.randint(-100, 100)); return "pan"
+    # Grab bare canvas and let go inside the window: a button released outside the viewport
+    # never reaches the page under automation, and d3-zoom then swallows the next click.
+    try:
+      x, y = empty_canvas_point(probe)
+    except AssertionError:
+      return None
+    vw, vh = page.viewport_size["width"], page.viewport_size["height"]
+    dx = max(10 - x, min(vw - 10 - x, rnd.randint(-100, 100)))
+    dy = max(10 - y, min(vh - 10 - y, rnd.randint(-100, 100)))
+    drag(page, x, y, dx, dy); return "pan"
   def act_unpin():
     c = page.get_by_role("button", name="모든 핀 해제")
     if c.is_enabled(): c.click(); pins.clear(); return "unpin"
@@ -533,19 +734,26 @@ def monkey(page, vp, steps, seed):
     log.append(name)
     page.wait_for_timeout(rnd.choice([30, 120, 400]))
     nodes = probe.nodes()
-    if args.trace in nodes:
+    if args.trace == "camera":
+      xs = [n["sx"] for n in nodes.values()]
+      print(f"  {step:3d} {name:24s} camera={probe.camera()} nodes={len(nodes)} x {min(xs):.0f}..{max(xs):.0f}", flush=True)
+    elif args.trace in nodes:
       t = nodes[args.trace]
       print(f"  {step:3d} {name:24s} {args.trace} x={t['x']:8.2f} y={t['y']:8.2f} pinned={t['pinned']} record={pins.get(args.trace, {}).get('x')}", flush=True)
-    elif args.trace:
+    elif args.trace and args.trace != "camera":
       print(f"  {step:3d} {name:24s} {args.trace} not shown", flush=True)
     ctx = f"step {step} ({' > '.join(log[-6:])})"
     check("finite positions", all(math.isfinite(n["x"]) and math.isfinite(n["y"]) for n in nodes.values()), ctx)
     focus = focus_text(page)
     check("focus shown", focus.strip(), ctx)
     if name in ("fit", "home"):
-      probe.settle(timeout=12)
+      probe.settle()
       page.wait_for_timeout(500)
       frac = probe.uncovered_fraction()
+      if frac != 1:
+        ns, cam = probe.nodes(), probe.camera()
+        xs, ys = [n["sx"] for n in ns.values()], [n["sy"] for n in ns.values()]
+        ctx += f"; camera {cam}, size {probe.size()}, nodes x {min(xs):.0f}..{max(xs):.0f} y {min(ys):.0f}..{max(ys):.0f}"
       check("everything visible after " + name, frac == 1, f"{ctx}: {frac:.0%}")
     # A pinned node never moves unless the user drags it.
     mode = page.get_by_role("combobox", name="레이아웃").input_value()
@@ -564,8 +772,10 @@ def monkey(page, vp, steps, seed):
 
 
 def run(engine_name, pw):
+  prefs = {"privacy.resistFingerprinting": True} if args.rfp and engine_name == "firefox" else None
   launch = {"chromium": lambda: pw.chromium.launch(executable_path="/usr/bin/microsoft-edge", headless=True),
-            "webkit": lambda: pw.webkit.launch(headless=True), "firefox": lambda: pw.firefox.launch(headless=True)}[engine_name]
+            "webkit": lambda: pw.webkit.launch(headless=True),
+            "firefox": lambda: pw.firefox.launch(headless=True, firefox_user_prefs=prefs)}[engine_name]
   try:
     browser = launch()
   except Exception as e:
@@ -575,7 +785,8 @@ def run(engine_name, pw):
     if not builds:
       raise
     print(f"note: {engine_name}: {str(e).splitlines()[0][:120]}; using {builds[-1]}", flush=True)
-    browser = getattr(pw, engine_name).launch(executable_path=str(builds[-1]), headless=True)
+    extra = {"firefox_user_prefs": prefs} if engine_name == "firefox" else {}
+    browser = getattr(pw, engine_name).launch(executable_path=str(builds[-1]), headless=True, **extra)
   only = set(filter(None, args.only.split(",")))
   vps = set(filter(None, args.viewports.split(",")))
   for vp, (w, h) in VIEWPORTS.items():
@@ -586,13 +797,19 @@ def run(engine_name, pw):
         continue
       if vp == "phone" and name in ("offscreen_selection_pans",):
         continue
-      ctx = browser.new_context(viewport={"width": w, "height": h}, has_touch=False)
+      touch = args.touch and vp in ("tablet", "phone")
+      opts = {"viewport": {"width": w, "height": h}, "device_scale_factor": args.scale, "has_touch": touch}
+      if touch and engine_name != "firefox":
+        opts["is_mobile"] = True  # Firefox has no mobile emulation in Playwright
+      ctx = browser.new_context(**opts)
       page = ctx.new_page()
       page.route(ANALYTICS, lambda r: r.abort())
       page.route("**/api/**", lambda r: r.fulfill(status=503, body="{}"))
       errors = []
       page.on("pageerror", lambda e: errors.append(str(e)))
-      label = f"{engine_name}/{vp}/{name}"
+      if args.trace == "camera":
+        page.on("console", lambda m: print("    console:", m.text, flush=True))
+      label = f"{engine_name}/{vp}{'+touch' if touch else ''}{'@' + str(args.scale) if args.scale != 1 else ''}{'+rfp' if prefs else ''}/{name}"
       try:
         note = monkey(page, vp, args.monkey, args.seed + zlib.crc32(vp.encode()) % 1000) if fn is None else fn(page, vp)
         check("no page errors", not errors, "; ".join(errors[:3]))

@@ -1,0 +1,68 @@
+{
+  "build": "npm run build",
+  "serve": "npx vite preview --host 127.0.0.1 --port {port} --strictPort",
+  "live_url": "https://netview.hwpark.net/",
+  "block": [
+    "**/api/**"
+  ],
+  "baseline": "tests/webqa-baseline.json",
+  "generic": {
+    "pages": [
+      "/",
+      "/docs/"
+    ],
+    "touch": true,
+    "dark": true
+  },
+  "tiers": {
+    "full": {
+      "engines": "all",
+      "viewports": "desktop,laptop,tablet,phone",
+      "breakpoints": true
+    },
+    "quick": {
+      "engines": "all",
+      "viewports": "desktop,phone"
+    },
+    "live": {
+      "engines": "chromium,webkit",
+      "viewports": "desktop,phone",
+      "dark": false
+    }
+  },
+  "suites": [
+    {
+      "name": "smoke",
+      "full": "python3 tests/browser_smoke.py {url}",
+      "quick": "python3 tests/browser_smoke.py {url}",
+      "live": "python3 tests/browser_smoke.py {url}",
+      "timeout": 600
+    },
+    {
+      "name": "interaction",
+      "full": "python3 tests/interaction_browser.py {url} --engine all --monkey 100 --seed 11",
+      "quick": "python3 tests/interaction_browser.py {url} --engine all --viewports desktop,phone --monkey 30",
+      "timeout": 3600
+    },
+    {
+      "name": "touch",
+      "full": "python3 tests/interaction_browser.py {url} --engine all --viewports tablet,phone --touch --monkey 60 --seed 23",
+      "timeout": 3600
+    },
+    {
+      "name": "rfp",
+      "full": "python3 tests/interaction_browser.py {url} --engine firefox --rfp --monkey 30",
+      "timeout": 1800
+    },
+    {
+      "name": "scale",
+      "full": "python3 tests/interaction_browser.py {url} --engine all --viewports desktop,laptop --scale 1.25 --monkey 30",
+      "timeout": 3600
+    }
+  ],
+  "update": {
+    "install": "npm ci",
+    "test": "npm test",
+    "deploy": "npx wrangler deploy"
+  }
+}

@@ -40,8 +40,8 @@
 .importDialog .importActions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin:20px -24px -20px;padding:14px 24px;border-top:1px solid var(--line);background:var(--surface-2)}
 .importDialog .importActions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:var(--control-h);padding:0 16px;border:1px solid var(--line-strong);border-radius:var(--r-pill);background:var(--surface);font-size:var(--fs-md);font-weight:500;line-height:1}
 .importDialog .importActions button:hover:not(:disabled){background:var(--surface-3)}
-.importDialog .importActions button[type=submit]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
-.importDialog .importActions button[type=submit]:hover:not(:disabled){background:var(--accent-hover)}
+.importDialog .importActions button[type=submit]{background:var(--ui-primary-fill);border-color:var(--ui-primary-fill);color:var(--accent-ink)}
+.importDialog .importActions button[type=submit]:hover:not(:disabled){background:var(--ui-primary-fill-hover);border-color:var(--ui-primary-fill-hover)}
 @media (max-width:560px){
   .importDialog form{padding:16px 16px 16px}
   .importDialog .importActions{margin:18px -16px -16px;padding:12px 16px}

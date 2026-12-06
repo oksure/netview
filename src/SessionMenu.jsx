@@ -21,10 +21,11 @@ export default function SessionMenu({graph, getView, onRestore}) {
         event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus();
       }
     }
-    document.addEventListener('pointerdown', outside);
+    // Capture phase: the graph canvas stops a press on a node before it bubbles to document.
+    document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', escape);
     return () => {
-      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('keydown', escape);
     };
   }, [open]);

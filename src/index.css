@@ -14,6 +14,8 @@
   --color-primary: var(--ui-primary);
   --color-primary-hover: var(--ui-primary-hover);
   --color-primary-foreground: var(--ui-primary-foreground);
+  --color-primary-fill: var(--ui-primary-fill);
+  --color-primary-fill-hover: var(--ui-primary-fill-hover);
   --color-secondary: var(--ui-secondary);
   --color-muted: var(--ui-muted);
   --color-muted-foreground: var(--ui-muted-foreground);

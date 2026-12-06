@@ -6,7 +6,7 @@ export const badgeVariants = cva(
   {
     variants: {
       variant: {
-        default: 'border-transparent bg-primary text-primary-foreground',
+        default: 'border-transparent bg-primary-fill text-primary-foreground',
         secondary: 'border-transparent bg-secondary text-ink-2',
         outline: 'border-border text-ink-2',
         brand: 'border-brand-line bg-brand-soft text-primary',

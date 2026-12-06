@@ -83,7 +83,7 @@ with sync_playwright() as p:
     freeze = page.get_by_role("button",name="배치 정지")
     pin.click()
     expect(clear).to_have_text("1")
-    page.locator(".peers button").first.click()
+    page.locator(".peers [data-peer]").first.click()
     expect(clear).to_have_text("1")
     scope.select_option("ego")
     page.get_by_role("button",name="이전 노드").click()

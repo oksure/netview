@@ -15,8 +15,8 @@
   --line-strong: #d4d4d8;
   --ink: #09090b;
   --ink-2: #3f3f46;
-  --muted: #71717a;
-  --faint: #a1a1aa;
+  --muted: #63636b;
+  --faint: #6f6f78;
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
   --accent-ink: #ffffff;
@@ -78,7 +78,7 @@
   --ink: #fafafa;
   --ink-2: #d4d4d8;
   --muted: #a1a1aa;
-  --faint: #71717a;
+  --faint: #83838c;
   --accent: #3b82f6;
   --accent-hover: #60a5fa;
   --accent-ink: #ffffff;
@@ -129,6 +129,8 @@
   --ui-primary: var(--accent);
   --ui-primary-hover: var(--accent-hover);
   --ui-primary-foreground: var(--accent-ink);
+  --ui-primary-fill: var(--accent);
+  --ui-primary-fill-hover: var(--accent-hover);
   --ui-secondary: var(--surface-2);
   --ui-muted: var(--surface-2);
   --ui-muted-foreground: var(--muted);
@@ -143,4 +145,7 @@
   --ui-sidebar: #f4f4f5;
   --ui-sidebar-accent: var(--surface-3);
 }
+/* White on the dark theme's #3b82f6 is 3.7:1, so filled buttons and badges use a deeper blue (5.2:1); text links keep --accent. */
+:root[data-theme="dark"] { --ui-primary-fill: #2563eb; --ui-primary-fill-hover: #1d4ed8; }
+
 :root[data-theme="dark"] { --ui-sidebar: var(--bg); --ui-sidebar-accent: var(--surface-2); }
