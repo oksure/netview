@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {authorizationUrl, cloudRequest, deleteCloud, loadCloud, PROVIDER_NAMES, saveCloud, startSignIn} from '../client.js';
+import {authorizationUrl, cloudRequest, deleteCloud, loadCloud, PROVIDER_NAMES, saveCloud, startSignIn, unlinkIdentity} from '../client.js';
 import {createSession, MAX_SESSION_BYTES} from '../../src/session.js';
 
 const ID = '42a57bee-55a8-4d22-bdcf-b53d01f0b37a';
@@ -93,4 +93,20 @@ test('sign-in start posts to the per-provider route and accepts only that provid
   await assert.rejects(startSignIn('../account'));
   assert.equal(calls.length, 3);
   assert.deepEqual(PROVIDER_NAMES, ['github', 'google']);
+});
+
+test('link and unlink use their own routes, refuse unknown providers and keep only fixed error codes', async t => {
+  const calls = [];
+  let reply = () => Response.json({url: 'https://github.com/login/oauth/authorize?state=x'});
+  t.mock.method(globalThis, 'fetch', async (url, options) => { calls.push([url, options.method]); return reply(); });
+  assert.equal(await startSignIn('github', {link: true}), 'https://github.com/login/oauth/authorize?state=x');
+  reply = () => Response.json({unlinked: 'google'});
+  await unlinkIdentity('google');
+  assert.deepEqual(calls, [['/api/cloud/oauth/github/link', 'POST'], ['/api/cloud/identities/google', 'DELETE']]);
+  await assert.rejects(unlinkIdentity('../account'));
+  await assert.rejects(unlinkIdentity('gitlab'));
+  reply = () => Response.json({error: 'last_identity'}, {status: 409});
+  await assert.rejects(unlinkIdentity('google'), error => error.status === 409 && error.code === 'last_identity');
+  reply = () => Response.json({error: '<b>not a code</b>'}, {status: 409});
+  await assert.rejects(unlinkIdentity('google'), error => error.status === 409 && error.code === undefined);
 });

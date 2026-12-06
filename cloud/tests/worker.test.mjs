@@ -54,9 +54,9 @@ async function setup(t) {
   const tokens = {alice: 'A'.repeat(43), bob: 'B'.repeat(43)};
   const owners = {alice: crypto.randomUUID(), bob: crypto.randomUUID()};
   for (const [index, login] of ['alice', 'bob'].entries()) {
-    db.prepare("INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, 'github', ?, ?)")
-      .run(owners[login], String(index + 1), login);
-    db.prepare('INSERT INTO cloud_sessions VALUES (?, ?, ?)').run(await digest(tokens[login]), owners[login], timestamp() + 3600);
+    db.prepare('INSERT INTO cloud_accounts (owner) VALUES (?)').run(owners[login]);
+    db.prepare("INSERT INTO cloud_identities VALUES ('github', ?, ?, ?, ?)").run(String(index + 1), owners[login], login, timestamp());
+    db.prepare("INSERT INTO cloud_sessions VALUES (?, ?, 'github', ?)").run(await digest(tokens[login]), owners[login], timestamp() + 3600);
   }
   function request(path, {method = 'GET', user = 'alice', body, headers = {}, raw} = {}) {
     return new Request(`${ORIGIN}/api/cloud${path}`, {method, headers: {
@@ -86,8 +86,9 @@ async function expectPage(result, status, outcome) {
   assert.match(result.headers.get('Content-Security-Policy'), /default-src 'none'; script-src 'nonce-/);
   const html = await result.text();
   assert.equal(html.match(/data-result="([a-z_]+)"/)[1], outcome);
-  assert.match(html, /postMessage\(\{type:'netview-cloud-auth',ok:(true|false)\},"https:\/\/example\.invalid"\)/);
-  assert.match(html, outcome === 'ok' ? /ok:true/ : /ok:false/);
+  assert.match(html, /postMessage\(\{type:'netview-cloud-auth',ok:(true|false),result:'[a-z_]+'\},"https:\/\/example\.invalid"\)/);
+  assert.ok(html.includes(`result:'${outcome}'`));
+  assert.match(html, ['ok', 'linked'].includes(outcome) ? /ok:true/ : /ok:false/);
   return html;
 }
 
@@ -161,7 +162,8 @@ test('authenticated same-origin owner checks apply to every private read/write',
   await expect(await handleCloud(new Request('https://wrong.invalid/api/cloud/status'), env), 403);
   await expect(await call('/status', {headers: {Cookie: `${SESSION}=${'A'.repeat(43)}; ${SESSION}=${'A'.repeat(43)}`}}), 200);
   assert.equal((await (await call('/status', {user: null})).json()).account, null);
-  assert.deepEqual((await expect(await call('/status'), 200)).account, {provider: 'github', name: 'alice', deleting: false});
+  assert.deepEqual((await expect(await call('/status'), 200)).account, {provider: 'github', name: 'alice', deleting: false,
+    identities: [{provider: 'github', name: 'alice'}]});
   assert.equal(calls.length, before);
   assert.equal(new URL(request('/status').url).origin, ORIGIN);
 });
@@ -220,8 +222,9 @@ test('daily write reservations follow the provider identity across project/accou
   await expect(await call('/account', {method: 'DELETE'}), 200);
   // A recreated account gets a new random owner id but keeps the same provider identity.
   const recreated = crypto.randomUUID();
-  db.prepare("INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, 'github', '1', 'alice')").run(recreated);
-  db.prepare('INSERT INTO cloud_sessions VALUES (?, ?, ?)').run(await digest('A'.repeat(43)), recreated, timestamp() + 3600);
+  db.prepare('INSERT INTO cloud_accounts (owner) VALUES (?)').run(recreated);
+  db.prepare("INSERT INTO cloud_identities VALUES ('github', '1', ?, 'alice', ?)").run(recreated, timestamp());
+  db.prepare("INSERT INTO cloud_sessions VALUES (?, ?, 'github', ?)").run(await digest('A'.repeat(43)), recreated, timestamp() + 3600);
   await expect(await save(), 409, 'account_busy_or_write_limit');
   db.prepare('DELETE FROM cloud_daily_writes WHERE identity = ?').run(identity);
   db.prepare('INSERT INTO cloud_daily_writes VALUES (?, ?, ?)').run('old-day-identity', '2000-01-01', 30);
@@ -430,7 +433,9 @@ test('GitHub callback is one-time, cookie-bound, PKCE-bound and stores only the 
   assert.equal(params.get('redirect_uri'), `${ORIGIN}/api/cloud/oauth/github/callback`);
   assert.equal(params.has('grant_type'), false);
   const sessionToken = sessionCookies[0].split(';')[0].split('=')[1];
-  const account = db.prepare(`SELECT a.* FROM cloud_sessions s JOIN cloud_accounts a ON a.owner = s.owner WHERE s.token = ?`).get(await digest(sessionToken));
+  const account = db.prepare(`SELECT a.owner, a.deleting, a.mutation, i.provider, i.provider_subject, i.display_name
+    FROM cloud_sessions s JOIN cloud_accounts a ON a.owner = s.owner JOIN cloud_identities i ON i.owner = a.owner
+    WHERE s.token = ?`).get(await digest(sessionToken));
   assert.deepEqual({...account, owner: undefined}, {owner: undefined, provider: 'github', provider_subject: '12345',
     display_name: 'github-owner', deleting: 0, mutation: null});
   assert.match(account.owner, /^[0-9a-f-]{36}$/);
@@ -440,7 +445,8 @@ test('GitHub callback is one-time, cookie-bound, PKCE-bound and stores only the 
   await expectPage(await handleCloud(callbackRequest(flow), env), 400, 'invalid_oauth_state');
   assert.equal(calls.length, 2, 'state replay never reaches GitHub');
   const status = await handleCloud(fixture.request('/status', {headers: {Cookie: `${SESSION}=${sessionToken}`}}), env);
-  assert.deepEqual((await expect(status, 200)).account, {provider: 'github', name: 'github-owner', deleting: false});
+  assert.deepEqual((await expect(status, 200)).account, {provider: 'github', name: 'github-owner', deleting: false,
+    identities: [{provider: 'github', name: 'github-owner'}]});
 });
 
 test('Google callback exchanges the code with PKCE and keeps only sub and display name, never email', async t => {
@@ -464,15 +470,17 @@ test('Google callback exchanges the code with PKCE and keeps only sub and displa
   assert.equal(params.get('client_secret'), env.NETVIEW_GOOGLE_CLIENT_SECRET);
   assert.equal(params.get('redirect_uri'), `${ORIGIN}/api/cloud/oauth/google/callback`);
   const token = sessionCookies[0].split(';')[0].split('=')[1];
-  const account = db.prepare('SELECT a.* FROM cloud_sessions s JOIN cloud_accounts a ON a.owner = s.owner WHERE s.token = ?').get(await digest(token));
+  const account = db.prepare(`SELECT i.* FROM cloud_sessions s JOIN cloud_identities i ON i.owner = s.owner
+    WHERE s.token = ?`).get(await digest(token));
   assert.equal(account.provider, 'google');
   assert.equal(account.provider_subject, '110169484474386276334');
   assert.equal(account.display_name, 'Google Owner');
-  const everything = JSON.stringify(['cloud_accounts', 'cloud_sessions', 'cloud_oauth', 'cloud_daily_writes']
+  const everything = JSON.stringify(['cloud_accounts', 'cloud_identities', 'cloud_sessions', 'cloud_oauth', 'cloud_daily_writes']
     .map(table => db.prepare(`SELECT * FROM ${table}`).all()));
   assert.doesNotMatch(everything, /owner@example|example\.invalid\/p\.png|ya29|offline\.fake/);
   const status = await handleCloud(fixture.request('/status', {headers: {Cookie: `${SESSION}=${token}`}}), env);
-  assert.deepEqual((await expect(status, 200)).account, {provider: 'google', name: 'Google Owner', deleting: false});
+  assert.deepEqual((await expect(status, 200)).account, {provider: 'google', name: 'Google Owner', deleting: false,
+    identities: [{provider: 'google', name: 'Google Owner'}]});
 });
 
 test('GitHub Enterprise Managed User logins (with an underscore) can sign in', async t => {
@@ -480,7 +488,7 @@ test('GitHub Enterprise Managed User logins (with an underscore) can sign in', a
   githubMock(t, {identity: {id: 777, login: 'octo_corp'}});
   const flow = await begin(fixture, 'github');
   await expectPage(await handleCloud(callbackRequest(flow), env), 200, 'ok');
-  assert.equal(db.prepare("SELECT display_name FROM cloud_accounts WHERE provider_subject = '777'").get().display_name, 'octo_corp');
+  assert.equal(db.prepare("SELECT display_name FROM cloud_identities WHERE provider_subject = '777'").get().display_name, 'octo_corp');
 });
 
 test('the same login again reuses the account, and equal subjects at different providers stay separate', async t => {
@@ -491,19 +499,23 @@ test('the same login again reuses the account, and equal subjects at different p
   }
   githubMock(t, {identity: {id: 42, login: 'same-number'}});
   await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'github')), env), 200, 'ok');
-  const rows = db.prepare("SELECT * FROM cloud_accounts WHERE provider_subject = '42' ORDER BY provider").all();
+  const rows = db.prepare("SELECT * FROM cloud_identities WHERE provider_subject = '42' ORDER BY provider").all();
   assert.deepEqual(rows.map(row => [row.provider, row.display_name]), [['github', 'same-number'], ['google', 'Renamed Owner']]);
   assert.notEqual(rows[0].owner, rows[1].owner);
   assert.equal(count('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?', rows[1].owner), 2);
-  assert.throws(() => db.prepare("UPDATE cloud_accounts SET provider_subject = '43' WHERE owner = ?").run(rows[0].owner), /cloud_immutable/);
-  assert.throws(() => db.prepare("INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, 'google', '42', 'x')").run(crypto.randomUUID()), /UNIQUE/);
+  assert.throws(() => db.prepare("UPDATE cloud_identities SET provider_subject = '43' WHERE owner = ?").run(rows[0].owner), /cloud_immutable/);
+  assert.throws(() => db.prepare("UPDATE cloud_identities SET owner = ? WHERE owner = ?").run(rows[1].owner, rows[0].owner), /cloud_immutable/);
+  const spare = crypto.randomUUID();
+  db.prepare('INSERT INTO cloud_accounts (owner) VALUES (?)').run(spare);
+  assert.throws(() => db.prepare("INSERT INTO cloud_identities VALUES ('google', '42', ?, 'x', 0)").run(spare), /UNIQUE/);
+  assert.throws(() => db.prepare("INSERT INTO cloud_identities VALUES ('google', '43', ?, 'x', 0)").run(rows[1].owner), /UNIQUE/);
   // A missing or unusable display name is stored empty; long names are bounded by code points.
   googleMock(t, {identity: {sub: 'no-name'}});
   await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'google')), env), 200, 'ok');
   googleMock(t, {identity: {sub: 'long-name', name: '가'.repeat(150)}});
   await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'google')), env), 200, 'ok');
-  assert.equal(db.prepare("SELECT display_name FROM cloud_accounts WHERE provider_subject = 'no-name'").get().display_name, '');
-  assert.equal(db.prepare("SELECT display_name FROM cloud_accounts WHERE provider_subject = 'long-name'").get().display_name, '가'.repeat(100));
+  assert.equal(db.prepare("SELECT display_name FROM cloud_identities WHERE provider_subject = 'no-name'").get().display_name, '');
+  assert.equal(db.prepare("SELECT display_name FROM cloud_identities WHERE provider_subject = 'long-name'").get().display_name, '가'.repeat(100));
 });
 
 test('state mismatch fails closed for both providers before any provider request', async t => {
@@ -583,7 +595,7 @@ test('repeated logins retain at most five hashed sessions, and an account-scoped
   const fixture = await setup(t), {env, db, call} = fixture;
   githubMock(t);
   for (let index = 0; index < 7; index++) await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'github')), env), 200, 'ok');
-  const owner = db.prepare("SELECT owner FROM cloud_accounts WHERE provider = 'github' AND provider_subject = '12345'").get().owner;
+  const owner = db.prepare("SELECT owner FROM cloud_identities WHERE provider = 'github' AND provider_subject = '12345'").get().owner;
   assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?').get(owner).total, 5);
   await expect(await call('/logout', {method: 'POST'}), 200);
   await expect(await call('/projects', {user: 'bob'}), 200);
@@ -617,4 +629,90 @@ test('OAuth pending states are bounded and logout/expiry revoke opaque sessions'
   await expect(await call('/projects'), 401);
   db.prepare('UPDATE cloud_sessions SET expires = ?').run(timestamp() - 1);
   await expect(await call('/projects', {user: 'bob'}), 401);
+});
+
+// Linking a second provider to the signed-in account, and unlinking it again.
+async function beginLink(fixture, provider, user = 'alice') {
+  const result = await fixture.call(`/oauth/${provider}/link`, {method: 'POST', user});
+  const body = await expect(result, 200);
+  const url = new URL(body.url), flowCookie = result.headers.get('Set-Cookie').split(';')[0];
+  return {provider, url, state: url.searchParams.get('state'), cookie: [flowCookie, `${SESSION}=${fixture.tokens[user]}`].join('; ')};
+}
+const identitiesOf = (db, owner) => db.prepare('SELECT provider, provider_subject FROM cloud_identities WHERE owner = ? ORDER BY provider')
+  .all(owner).map(row => `${row.provider}:${row.provider_subject}`);
+
+test('a signed-in account links a second provider, and that provider then signs in to the same account', async t => {
+  const fixture = await setup(t), {db, env, owners, call} = fixture;
+  googleMock(t, {identity: {sub: 'g-alice', name: 'Alice G'}});
+  const flow = await beginLink(fixture, 'google');
+  assert.equal(db.prepare('SELECT link_owner FROM cloud_oauth').get().link_owner, owners.alice);
+  const result = await handleCloud(callbackRequest(flow), env);
+  await expectPage(result, 200, 'linked');
+  assert.doesNotMatch(result.headers.get('Set-Cookie') ?? '', new RegExp(`${SESSION}=`), 'linking keeps the current session');
+  assert.deepEqual(identitiesOf(db, owners.alice), ['github:1', 'google:g-alice']);
+  assert.deepEqual((await expect(await call('/status'), 200)).account.identities,
+    [{provider: 'github', name: 'alice'}, {provider: 'google', name: 'Alice G'}]);
+  googleMock(t, {identity: {sub: 'g-alice', name: 'Alice G'}});
+  const login = await handleCloud(callbackRequest(await begin(fixture, 'google')), env);
+  await expectPage(login, 200, 'ok');
+  const token = login.headers.getSetCookie().find(value => value.startsWith(`${SESSION}=`)).split(';')[0].split('=')[1];
+  assert.equal(db.prepare('SELECT owner FROM cloud_sessions WHERE token = ?').get(await digest(token)).owner, owners.alice);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_accounts').get().n, 2, 'no new account was created');
+  await expect(await call('/oauth/google/link', {method: 'POST'}), 409, 'provider_already_linked');
+});
+
+test('an identity held by another account, a second identity of one provider, or a swapped session cannot be linked', async t => {
+  const fixture = await setup(t), {db, env, owners, tokens} = fixture;
+  // Alice already holds GitHub 1, so she cannot add another GitHub identity.
+  await expect(await fixture.call('/oauth/github/link', {method: 'POST'}), 409, 'provider_already_linked');
+  await expect(await fixture.call('/oauth/google/link', {method: 'POST', user: null}), 401, 'sign_in_required');
+  db.prepare("INSERT INTO cloud_identities VALUES ('google', 'g-bob', ?, 'Bob G', 0)").run(owners.bob);
+  googleMock(t, {identity: {sub: 'g-bob'}});
+  await expectPage(await handleCloud(callbackRequest(await beginLink(fixture, 'google')), env), 409, 'identity_in_use');
+  assert.deepEqual(identitiesOf(db, owners.alice), ['github:1']);
+  assert.deepEqual(identitiesOf(db, owners.bob), ['github:2', 'google:g-bob']);
+  // A link flow started by alice cannot finish in a browser now signed in as bob.
+  googleMock(t, {identity: {sub: 'g-new'}});
+  const flow = await beginLink(fixture, 'google');
+  const swapped = flow.cookie.replace(tokens.alice, tokens.bob);
+  await expectPage(await handleCloud(callbackRequest(flow, {cookie: swapped}), env), 401, 'sign_in_required');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM cloud_identities WHERE provider_subject = 'g-new'").get().n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_oauth').get().n, 0, 'the flow was consumed');
+  // Nor without any session at all.
+  const bare = await beginLink(fixture, 'google');
+  await expectPage(await handleCloud(callbackRequest(bare, {cookie: bare.cookie.split(';')[0]}), env), 401, 'sign_in_required');
+});
+
+test('unlinking removes one sign-in method, never the last, and keeps projects and the session', async t => {
+  const fixture = await setup(t), {db, owners, call, save} = fixture;
+  db.prepare("INSERT INTO cloud_identities VALUES ('google', 'g-alice', ?, 'Alice G', 0)").run(owners.alice);
+  await expect(await save(), 201);
+  await expect(await call('/identities/gitlab', {method: 'DELETE'}), 404, 'identity_not_found');
+  await expect(await call('/identities/github', {method: 'DELETE', headers: {Origin: 'https://attacker.invalid'}}), 403);
+  assert.deepEqual(await expect(await call('/identities/github', {method: 'DELETE'}), 200), {unlinked: 'github'});
+  assert.deepEqual(identitiesOf(db, owners.alice), ['google:g-alice']);
+  const status = await expect(await call('/status'), 200);
+  assert.deepEqual(status.account, {provider: 'github', name: 'Alice G', deleting: false, identities: [{provider: 'google', name: 'Alice G'}]});
+  assert.equal((await expect(await call('/projects'), 200)).projects.length, 1, 'projects stay with the account');
+  await expect(await call('/identities/github', {method: 'DELETE'}), 404, 'identity_not_found');
+  await expect(await call('/identities/google', {method: 'DELETE'}), 409, 'last_identity');
+  assert.deepEqual(identitiesOf(db, owners.alice), ['google:g-alice']);
+  // The unlinked GitHub identity is free again: signing in with it creates a new, empty account.
+  githubMock(t, {identity: {id: 1, login: 'alice'}});
+  await expectPage(await handleCloud(callbackRequest(await begin(fixture, 'github')), fixture.env), 200, 'ok');
+  const fresh = db.prepare("SELECT owner FROM cloud_identities WHERE provider = 'github' AND provider_subject = '1'").get().owner;
+  assert.notEqual(fresh, owners.alice);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_projects WHERE owner = ?').get(fresh).n, 0);
+});
+
+test('the daily write budget is charged to every linked identity', async t => {
+  const fixture = await setup(t), {db, owners, save} = fixture;
+  db.prepare("INSERT INTO cloud_identities VALUES ('google', 'g-alice', ?, 'Alice G', 0)").run(owners.alice);
+  const day = new Date().toISOString().slice(0, 10);
+  const github = await digest(`${day}:github:1`), google = await digest(`${day}:google:g-alice`);
+  await expect(await save(), 201);
+  const writes = key => db.prepare('SELECT writes FROM cloud_daily_writes WHERE identity = ?').get(key)?.writes;
+  assert.deepEqual([writes(github), writes(google)], [1, 1]);
+  db.prepare('UPDATE cloud_daily_writes SET writes = 30 WHERE identity = ?').run(google);
+  await expect(await save('alice', 'Second'), 409, 'account_busy_or_write_limit');
 });

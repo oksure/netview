@@ -52,9 +52,11 @@ refetches status, and a Refresh button appears once signed in. If the host ever 
 - **D1:** the service's existing database `netview-lab-usage`, bound as `DB`.
   The module reads and writes only its own `cloud_*` tables and never the
   inference tables (`ai_daily_usage`, `ai_client_usage`) or credentials. The
-  tables come from `migrations/0005_cloud_accounts.sql` (also in `schema.sql`
-  for fresh databases). Apply it once, as one transactional batch, before
-  enabling. It only creates tables, indexes and triggers. D1 must support
+  tables come from `migrations/0005_cloud_accounts.sql` and
+  `migrations/0006_cloud_identities.sql` (both folded into `schema.sql` for
+  fresh databases). Apply each once, in order, as one transactional batch.
+  0005 only creates tables, indexes and triggers; 0006 rebuilds the account
+  tables children-first, copying every row, so no cascade fires. D1 must support
   transactional `batch`, foreign keys, STRICT tables, triggers, and
   `INSERT`/`UPDATE`/`DELETE ... RETURNING`.
 - **R2:** a dedicated private bucket `netview`, bound as `CLOUD_BUCKET`
@@ -66,7 +68,7 @@ refetches status, and a Refresh button appears once signed in. If the host ever 
 
 ## Accounts And Identity
 
-An account is keyed by `(provider, provider_subject)`, never by email:
+A sign-in identity is `(provider, provider_subject)`, never an email:
 
 | Provider | Subject | Display name | Requested scope |
 | --- | --- | --- | --- |
@@ -74,8 +76,15 @@ An account is keyed by `(provider, provider_subject)`, never by email:
 | Google | OpenID `sub` from the userinfo endpoint | `name` (may be empty) | `openid profile` |
 
 Each account gets a random internal `owner` UUID. Storage keys and session rows
-use that UUID, so a provider id never appears in an object key. The same
-subject at two providers is two separate accounts; accounts are not linked.
+use that UUID, so a provider id never appears in an object key. Identities live
+in `cloud_identities`; each belongs to exactly one account, and an account holds
+at most one identity per provider. Accounts are never merged by email. A signed-in
+user links a second provider from the menu (`POST /oauth/:provider/link`): the
+callback adds the identity only if the browser still holds a live session of the
+same account and the identity belongs to no other account (`identity_in_use`).
+Unlinking removes one identity and keeps the account, its projects and the current
+session; the last identity cannot be removed (`last_identity`). An unlinked
+identity that signs in again gets a new, empty account.
 Display names are stripped of control, zero-width and bidi override characters
 and bounded to 100 characters. Email, profile picture and every other provider
 field are discarded. No provider token is stored; the temporary access token
@@ -129,8 +138,9 @@ cookie/popup behavior, R2 privacy and the D1 migration before enabling.
 1. Check that the shared D1 has no older `cloud_*` tables (the migration keeps an
    existing table as it is):
    `npx wrangler d1 execute netview-lab-usage --remote --command "SELECT name FROM sqlite_schema WHERE name LIKE 'cloud%'"`
-2. Apply the migration:
-   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0005_cloud_accounts.sql`
+2. Apply the migrations in order:
+   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0005_cloud_accounts.sql`, then
+   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0006_cloud_identities.sql`
 3. Create the private bucket before any deploy: `npx wrangler r2 bucket create netview`,
    then confirm public access stays disabled.
 4. Register the GitHub OAuth App with the github callback above, then set
@@ -154,7 +164,9 @@ There is no CORS opt-in. Owner IDs and storage keys never come from the client.
 | --- | --- | --- |
 | GET | `/status` | Enabled state, available providers, current account or signed-out state |
 | POST | `/oauth/:provider/start` | Provider authorization URL and state cookie (`github`, `google`) |
+| POST | `/oauth/:provider/link` | Same, for adding this provider to the signed-in account |
 | GET | `/oauth/:provider/callback` | Consume state, exchange code, set session, close popup (HTML) |
+| DELETE | `/identities/:provider` | Unlink one sign-in method; never the last one |
 | POST | `/logout` | Revoke this session and clear its cookie |
 | GET | `/projects` | Only this owner's bounded project metadata |
 | POST | `/projects` | Save `{name, snapshot}` as a new immutable private project |
@@ -163,8 +175,8 @@ There is no CORS opt-in. Owner IDs and storage keys never come from the client.
 | DELETE | `/account` | Delete this owner's objects, metadata, account and sessions |
 
 `/status` answers `{enabled, providers, account, limits}`, where `account` is
-`null` or `{provider, name, deleting}`. Callback pages are fixed Korean text with
-a nonce CSP; their status code and a `data-result` code (`ok`, `oauth_denied`,
+`null` or `{provider, name, deleting, identities: [{provider, name}]}`. Callback pages are fixed Korean text with
+a nonce CSP; their status code and a `data-result` code (`ok`, `linked`, `identity_in_use`, `oauth_denied`,
 `invalid_oauth_state`, `identity_unavailable`, `provider_unavailable`,
 `cloud_unavailable`) never echo request or provider text.
 
@@ -173,7 +185,9 @@ a nonce CSP; their status code and a `data-result` code (`ok`, `oauth_denied`,
   three currently supported snapshots may total less than the account cap.
 - Names are limited to 100 characters. No overwrite route: delete an old
   project and save a new one. The dialog confirms destructive actions.
-- At most **30 save reservations per provider identity per UTC day**.
+- At most **30 save reservations per provider identity per UTC day**. Each
+  save is charged to every identity linked to the account, so unlinking or
+  re-creating does not reset the day's budget.
   Failed/ambiguous saves and quota rejections consume attempts. Deleting a
   project does not reset attempts, nor does deleting and recreating an account.
   A separate anti-abuse row stores only a SHA-256 digest of the day, provider
@@ -254,7 +268,11 @@ committed config, per-provider availability, start/callback for both providers,
 state mismatch and cross-provider state, PKCE verifier binding, provider errors,
 token/identity failures, identity keying and display-name bounds, private
 ownership/deletion, quota reservations, concurrent mutations, write limits,
-partial R2/D1 failures, account-delete retry and request bounds.
+partial R2/D1 failures, account-delete retry and request bounds, linking a
+second provider (session binding, identities held elsewhere, one per provider),
+unlinking (never the last) and the per-identity write budget.
 `tests/worker.test.mjs` checks that migration 0005 applies on top of the live
-database's 0002 to 0004 state without touching its rows and matches `schema.sql`.
+database's 0002 to 0004 state without touching its rows, and that 0006 then keeps
+every account, identity, session, project and counter row, passes the foreign-key
+check and leaves the same cloud objects as `schema.sql`.
 None of this establishes live Worker/provider acceptance or visual browser QA.

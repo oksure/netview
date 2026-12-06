@@ -1,6 +1,6 @@
 import React, {useEffect, useId, useRef, useState} from 'react';
 import {CircleUserRound, Download, LogOut, RefreshCw, Save, Trash2, UserRoundX, X} from 'lucide-react';
-import {cloudRequest, deleteCloud, loadCloud, saveCloud, startSignIn} from './client.js';
+import {cloudRequest, deleteCloud, loadCloud, PROVIDER_NAMES, saveCloud, startSignIn, unlinkIdentity} from './client.js';
 import {cn} from '../src/lib/utils';
 import {Button} from '../src/components/ui/button';
 import {Input} from '../src/components/ui/input';
@@ -44,6 +44,7 @@ export function useCloudSession() {
       if (alive.current) {
         // No reflected server text, object paths, names, or provider details.
         setError(failure.status === 401 ? '다시 로그인해 주세요.' :
+          failure.status === 409 && failure.code === 'last_identity' ? '마지막 로그인 수단은 해제할 수 없습니다.' :
           failure.status === 409 ? '저장 공간이 가득 찼거나, 다른 작업이 진행 중이거나, 오늘 저장 한도에 도달했습니다. 잠시 뒤 새로 고침하고 다시 시도해 주세요.' :
           '클라우드 작업을 완료하지 못했습니다. 새로 고침한 뒤 다시 시도해 주세요. 마지막 저장은 이미 끝났을 수 있습니다.');
         if (failure.status === 401) { setStatus(value => value && {...value, account: null}); setProjects([]); }
@@ -62,8 +63,13 @@ export function useCloudSession() {
       if (event.origin !== window.location.origin || event.source !== popup.current || !popup.current ||
           event.data?.type !== 'netview-cloud-auth') return;
       popup.current.close(); popup.current = null; pending.current = false;
-      if (event.data.ok === true) void run(refresh);
-      else setError('로그인하지 못했습니다. 다시 시도해 주세요.');
+      if (event.data.ok === true) void run(async () => {
+        await refresh();
+        if (event.data.result === 'linked') setNotice('계정을 연결했습니다. 이제 두 방법 중 어느 쪽으로도 로그인할 수 있습니다.');
+      });
+      else setError(event.data.result === 'identity_in_use'
+        ? '그 계정은 이미 다른 NetView 계정에 연결되어 있어 연결하지 못했습니다.'
+        : '로그인하지 못했습니다. 다시 시도해 주세요.');
     }
     // A provider page with opener isolation can sever the popup's opener. Then the
     // popup cannot notify us, so check again when the user comes back to this window.
@@ -78,7 +84,7 @@ export function useCloudSession() {
     };
   }, []);
 
-  function signIn(provider) {
+  function signIn(provider, link = false) {
     if (locked.current) return;
     if (popup.current && !popup.current.closed) { popup.current.focus(); return; }
     // Open synchronously in the gesture; no tokens or codes are read here.
@@ -87,7 +93,7 @@ export function useCloudSession() {
     popup.current = child;
     void run(async () => {
       try {
-        const url = await startSignIn(provider);
+        const url = await startSignIn(provider, {link});
         if (child.closed) throw new Error('Window closed.');
         pending.current = true;
         child.location.replace(url);
@@ -107,6 +113,7 @@ export default function CloudMenu({session, getSnapshot, onRestore}) {
   function close() { dialog.current?.close(); trigger.current?.focus(); }
   if (status?.enabled !== true) return null;
   const account = status.account, providers = (status.providers ?? []).filter(provider => Object.hasOwn(LABELS, provider));
+  const identities = (account?.identities ?? []).filter(item => Object.hasOwn(LABELS, item.provider));
   const used = projects.reduce((sum, project) => sum + project.bytes, 0) / 1_000_000;
   const icon = 'size-9 rounded-full';
 
@@ -145,6 +152,27 @@ export default function CloudMenu({session, getSnapshot, onRestore}) {
         })}
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">로그인 제공자, 그 제공자의 사용자 ID, 표시 이름만 저장합니다. 이메일 주소는 받지 않습니다.</p>
       </div>}
+      {account && !account.deleting && <section className="mt-4 grid gap-2" aria-labelledby={`${id}-methods`}>
+        <h3 id={`${id}-methods`} className="text-xs font-medium text-muted-foreground">로그인 수단</h3>
+        {PROVIDER_NAMES.filter(provider => providers.includes(provider) || identities.some(item => item.provider === provider)).map(provider => {
+          const Mark = MARKS[provider], linked = identities.find(item => item.provider === provider);
+          return <div key={provider} className="flex items-center gap-2.5 rounded-xl border px-3 py-2">
+            <span className="flex size-4 flex-none [&>svg]:size-4" aria-hidden="true"><Mark/></span>
+            <span className="min-w-0 flex-1 truncate">{LABELS[provider]}
+              <span className="ml-1.5 text-xs text-muted-foreground">{linked ? linked.name || '연결됨' : '연결 안 됨'}</span></span>
+            {linked
+              ? <Button variant="ghost" size="sm" className="rounded-full" disabled={busy || identities.length < 2}
+                  title={identities.length < 2 ? '마지막 로그인 수단은 해제할 수 없습니다.' : `${LABELS[provider]} 연결 해제`}
+                  aria-label={`${LABELS[provider]} 연결 해제`} onClick={() => run(async () => {
+                    if (!window.confirm(`${LABELS[provider]} 연결을 해제할까요? 저장한 프로젝트는 그대로 남고, 앞으로 ${LABELS[provider]}로는 이 계정에 로그인할 수 없습니다.`)) return;
+                    await unlinkIdentity(provider); await refresh(); setNotice(`${LABELS[provider]} 연결을 해제했습니다.`);
+                  })}>연결 해제</Button>
+              : <Button variant="outline" size="sm" className="rounded-full" disabled={busy}
+                  aria-label={`${LABELS[provider]} 계정 연결`} onClick={() => signIn(provider, true)}>연결</Button>}
+          </div>;
+        })}
+        {identities.length < 2 && <p className="text-xs leading-relaxed text-muted-foreground">다른 로그인 수단을 연결하면 어느 쪽으로 로그인해도 같은 프로젝트가 열립니다.</p>}
+      </section>}
       {account && !account.deleting && <>
         <form className="mt-4" onSubmit={event => { event.preventDefault(); void run(async () => {
           await saveCloud(name.trim(), getSnapshot()); setName(''); await refresh(); setNotice('비공개로 저장했습니다.');

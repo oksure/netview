@@ -1,5 +1,5 @@
 // Optional, native Worker subrouter. It shares the service D1 (`DB`) through its own
-// cloud_* tables (migrations/0005_cloud_accounts.sql) and never reads the inference
+// cloud_* tables (migrations 0005 and 0006) and never reads the inference
 // tables or the inference key; it shares only NETVIEW_CLIENT_SALT for client keys. It stays off unless CLOUD_ENABLED is exactly "true".
 import {clientPrefix} from '../client-prefix.js';
 
@@ -14,7 +14,8 @@ const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 // Google codes contain '/' and '.'; GitHub codes are hex. Neither is ever echoed.
 const CODE = /^[A-Za-z0-9._~/+-]{1,512}$/;
 const CLIENT_ID = /^[A-Za-z0-9._-]{1,100}$/;
-const OAUTH_ROUTE = /^\/api\/cloud\/oauth\/([a-z]{1,20})\/(start|callback)$/;
+const OAUTH_ROUTE = /^\/api\/cloud\/oauth\/([a-z]{1,20})\/(start|link|callback)$/;
+const IDENTITY_ROUTE = /^\/api\/cloud\/identities\/([a-z]{1,20})$/;
 const encoder = new TextEncoder();
 
 class Failure extends Error {
@@ -152,11 +153,16 @@ async function jsonBody(request, max) {
 async function auth(request, env) {
   const token = cookies(request, SESSION);
   if (!TOKEN.test(token)) fail(401, 'sign_in_required');
-  const session = await env.DB.prepare(`SELECT a.owner, a.provider, a.provider_subject, a.display_name, a.deleting
+  const session = await env.DB.prepare(`SELECT a.owner, a.deleting, s.provider
     FROM cloud_sessions s JOIN cloud_accounts a ON a.owner = s.owner WHERE s.token = ? AND s.expires > ?`)
     .bind(await hash(token), now()).first();
   if (!session) fail(401, 'sign_in_required');
   return session;
+}
+
+async function identitiesOf(env, owner) {
+  return (await env.DB.prepare(`SELECT provider, provider_subject, display_name FROM cloud_identities
+    WHERE owner = ? ORDER BY provider`).bind(owner).all()).results;
 }
 
 async function upstream(url, options, max = 16384) {
@@ -182,14 +188,14 @@ async function flowClient(request, env) {
   return [...new Uint8Array(mac)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function start(request, env, name) {
+async function start(request, env, name, linkOwner = '') {
   const config = provider(env, name), state = random(), verifier = random(), client = await flowClient(request, env);
   await env.DB.prepare('DELETE FROM cloud_oauth WHERE expires <= ?').bind(now()).run();
   await env.DB.prepare('DELETE FROM cloud_daily_writes WHERE day < ?').bind(new Date().toISOString().slice(0, 10)).run();
-  const row = await env.DB.prepare(`INSERT INTO cloud_oauth (state, provider, verifier, expires, client)
-    SELECT ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM cloud_oauth) < ${LIMITS.pendingFlows}
+  const row = await env.DB.prepare(`INSERT INTO cloud_oauth (state, provider, verifier, expires, client, link_owner)
+    SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM cloud_oauth) < ${LIMITS.pendingFlows}
     AND (? = '' OR (SELECT COUNT(*) FROM cloud_oauth WHERE client = ?) < ${LIMITS.pendingPerClient}) RETURNING state`)
-    .bind(await hash(state), name, verifier, now() + 300, client, client, client).first();
+    .bind(await hash(state), name, verifier, now() + 300, client, linkOwner, client, client).first();
   if (!row) fail(429, 'sign_in_busy');
   const url = new URL(config.authorize);
   url.search = new URLSearchParams({client_id: config.credentials(env)[0], redirect_uri: redirectUri(env, name),
@@ -206,7 +212,7 @@ async function callback(request, env, name) {
   if (url.origin !== env.CLOUD_ORIGIN || !TOKEN.test(state ?? '') || state !== browserState ||
       url.searchParams.getAll('state').length !== 1 || url.searchParams.getAll('code').length > 1) fail(400, 'invalid_oauth_state');
   // Consume the flow first, so a denied or failed sign-in can never be replayed.
-  const flow = await env.DB.prepare('DELETE FROM cloud_oauth WHERE state = ? AND provider = ? AND expires > ? RETURNING verifier')
+  const flow = await env.DB.prepare('DELETE FROM cloud_oauth WHERE state = ? AND provider = ? AND expires > ? RETURNING verifier, link_owner')
     .bind(await hash(state), name, now()).first();
   if (!flow) fail(400, 'invalid_oauth_state');
   if (url.searchParams.has('error')) fail(400, 'oauth_denied');
@@ -219,37 +225,78 @@ async function callback(request, env, name) {
   });
   if (token.error || !config.acceptToken(token)) fail(502, 'identity_unavailable');
   const identity = await config.identity(token.access_token);
+  if (flow.link_owner) return link(request, env, name, identity, flow.link_owner);
   const owner = crypto.randomUUID(), session = random(), digest = await hash(session), timestamp = now();
-  const account = '(SELECT owner FROM cloud_accounts WHERE provider = ? AND provider_subject = ?)';
-  // One transactional batch: upsert by (provider, provider_subject), prune expired and
-  // surplus sessions, then add this session. A new account gets a random owner id.
+  const account = '(SELECT owner FROM cloud_identities WHERE provider = ? AND provider_subject = ?)';
+  // One transactional batch: create an account only for an unknown identity, refresh the
+  // identity's display name, prune expired and surplus sessions, then add this session.
   await env.DB.batch([
-    env.DB.prepare(`INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name) VALUES (?, ?, ?, ?)
+    env.DB.prepare(`INSERT INTO cloud_accounts (owner) SELECT ? WHERE NOT EXISTS
+      (SELECT 1 FROM cloud_identities WHERE provider = ? AND provider_subject = ?)`).bind(owner, name, identity.subject),
+    env.DB.prepare(`INSERT INTO cloud_identities (provider, provider_subject, owner, display_name, linked) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(provider, provider_subject) DO UPDATE SET display_name = excluded.display_name`)
-      .bind(owner, name, identity.subject, identity.name),
+      .bind(name, identity.subject, owner, identity.name, timestamp),
     env.DB.prepare('DELETE FROM cloud_sessions WHERE expires <= ?').bind(timestamp),
     env.DB.prepare(`DELETE FROM cloud_sessions WHERE owner = ${account} AND token NOT IN
       (SELECT token FROM cloud_sessions WHERE owner = ${account} ORDER BY expires DESC, token LIMIT 4)`)
       .bind(name, identity.subject, name, identity.subject),
-    env.DB.prepare(`INSERT INTO cloud_sessions (token, owner, expires) SELECT ?, owner, ? FROM cloud_accounts
-      WHERE provider = ? AND provider_subject = ?`).bind(digest, timestamp + HOUR, name, identity.subject),
+    env.DB.prepare(`INSERT INTO cloud_sessions (token, owner, provider, expires) SELECT ?, owner, ?, ? FROM cloud_identities
+      WHERE provider = ? AND provider_subject = ?`).bind(digest, name, timestamp + HOUR, name, identity.subject),
   ]);
   return page(env, 200, 'ok', [cookie(SESSION, session, HOUR), cookie(OAUTH, '', 0)]);
+}
+
+// Adds a provider identity to the account that started the link flow. The browser must
+// still hold a live session of that same account, so a flow cannot be finished elsewhere.
+async function link(request, env, name, identity, owner) {
+  const token = cookies(request, SESSION);
+  const session = TOKEN.test(token) && await env.DB.prepare(`SELECT a.owner FROM cloud_sessions s JOIN cloud_accounts a
+    ON a.owner = s.owner WHERE s.token = ? AND s.expires > ? AND a.deleting = 0`).bind(await hash(token), now()).first();
+  if (!session || session.owner !== owner) fail(401, 'sign_in_required');
+  const added = await env.DB.prepare(`INSERT INTO cloud_identities (provider, provider_subject, owner, display_name, linked)
+    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM cloud_identities WHERE owner = ? AND provider = ?)
+    ON CONFLICT(provider, provider_subject) DO NOTHING RETURNING owner`)
+    .bind(name, identity.subject, owner, identity.name, now(), owner, name).first();
+  if (!added) {
+    const holder = await env.DB.prepare('SELECT owner FROM cloud_identities WHERE provider = ? AND provider_subject = ?')
+      .bind(name, identity.subject).first();
+    if (holder?.owner !== owner) fail(409, holder ? 'identity_in_use' : 'provider_already_linked');
+    await env.DB.prepare('UPDATE cloud_identities SET display_name = ? WHERE provider = ? AND provider_subject = ?')
+      .bind(identity.name, name, identity.subject).run();
+  }
+  return page(env, 200, 'linked', [cookie(OAUTH, '', 0)]);
+}
+
+// Removes one sign-in method. The last identity stays: deleting the account is the way out.
+async function unlink(env, account, name) {
+  if (!Object.hasOwn(PROVIDERS, name)) fail(404, 'identity_not_found');
+  const owner = account.owner;
+  const removed = await env.DB.prepare(`DELETE FROM cloud_identities WHERE owner = ? AND provider = ?
+    AND (SELECT COUNT(*) FROM cloud_identities WHERE owner = ?) > 1
+    AND EXISTS (SELECT 1 FROM cloud_accounts WHERE owner = ? AND deleting = 0) RETURNING provider`)
+    .bind(owner, name, owner, owner).first();
+  if (removed) return response({unlinked: name});
+  const held = await env.DB.prepare('SELECT 1 AS found FROM cloud_identities WHERE owner = ? AND provider = ?').bind(owner, name).first();
+  if (!held) fail(404, 'identity_not_found');
+  fail(409, account.deleting ? 'account_deleting' : 'last_identity');
 }
 
 // The popup's landing page. It tells only its opener on this exact origin that the flow
 // ended; the opener refetches state and never trusts account data from a message.
 function page(env, status, result, setCookies = []) {
-  const nonce = random(), ok = result === 'ok';
+  if (!/^[a-z_]{1,40}$/.test(result)) result = 'cloud_unavailable';
+  const nonce = random(), ok = result === 'ok' || result === 'linked';
   const headers = new Headers({'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, private',
     'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`});
   for (const value of setCookies) headers.append('Set-Cookie', value);
   // CLOUD_ORIGIN is parsed configuration, not URL/user content; escape HTML anyway.
   const origin = JSON.stringify(env.CLOUD_ORIGIN).replaceAll('<', '\\u003c');
-  const text = ok ? '로그인했습니다. 이 창은 닫아도 됩니다.' : '로그인하지 못했습니다. 이 창을 닫고 다시 시도해 주세요.';
+  const text = result === 'ok' ? '로그인했습니다. 이 창은 닫아도 됩니다.' : result === 'linked' ? '계정을 연결했습니다. 이 창은 닫아도 됩니다.' :
+    result === 'identity_in_use' ? '이 계정은 이미 다른 NetView 계정에 연결되어 있습니다. 이 창을 닫아 주세요.' :
+    '로그인하지 못했습니다. 이 창을 닫고 다시 시도해 주세요.';
   // `result` is one of this module's fixed error codes, never request or provider text.
-  return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><title>NetView 로그인</title><p data-result="${result}">${text}</p><script nonce="${nonce}">if(window.opener){window.opener.postMessage({type:'netview-cloud-auth',ok:${ok}},${origin});window.close()}</script></html>`, {status, headers});
+  return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><title>NetView 로그인</title><p data-result="${result}">${text}</p><script nonce="${nonce}">if(window.opener){window.opener.postMessage({type:'netview-cloud-auth',ok:${ok},result:'${result}'},${origin});window.close()}</script></html>`, {status, headers});
 }
 
 async function mutate(env, account, write, action, deleting = false) {
@@ -261,11 +308,16 @@ async function mutate(env, account, write, action, deleting = false) {
   try {
     if (write) {
       await env.DB.prepare('DELETE FROM cloud_daily_writes WHERE day < ?').bind(day).run();
-      // Keyed by the provider identity, not the owner id, so it survives account recreation.
-      const budget = await env.DB.prepare(`INSERT INTO cloud_daily_writes (identity, day, writes) VALUES (?, ?, 1)
-        ON CONFLICT(identity) DO UPDATE SET writes = writes + 1 WHERE writes < 30 RETURNING writes`)
-        .bind(await hash(`${day}:${account.provider}:${account.provider_subject}`), day).first();
-      if (!budget) fail(409, 'account_busy_or_write_limit');
+      // Counted on every linked identity, not the owner id, so neither deleting the account
+      // nor unlinking an identity resets the day's budget.
+      const linked = await identitiesOf(env, owner);
+      if (!linked.length) fail(409, 'account_busy_or_write_limit');
+      for (const identity of linked) {
+        const budget = await env.DB.prepare(`INSERT INTO cloud_daily_writes (identity, day, writes) VALUES (?, ?, 1)
+          ON CONFLICT(identity) DO UPDATE SET writes = writes + 1 WHERE writes < 30 RETURNING writes`)
+          .bind(await hash(`${day}:${identity.provider}:${identity.provider_subject}`), day).first();
+        if (!budget) fail(409, 'account_busy_or_write_limit');
+      }
     }
     return await action();
   }
@@ -342,6 +394,7 @@ async function deleteAccount(env, account) {
     await env.DB.batch([
       env.DB.prepare('DELETE FROM cloud_projects WHERE owner = ?').bind(owner),
       env.DB.prepare('DELETE FROM cloud_sessions WHERE owner = ?').bind(owner),
+      env.DB.prepare('DELETE FROM cloud_identities WHERE owner = ?').bind(owner),
       env.DB.prepare('DELETE FROM cloud_accounts WHERE owner = ?').bind(owner),
     ]);
     return response({deleted: true}, 200, {'Set-Cookie': cookie(SESSION, '', 0)});
@@ -370,8 +423,21 @@ export async function handleCloud(request, env) {
       if (path === `${PREFIX}/status` && request.method === 'GET' && error.status === 401) return response({enabled: true, providers, account: null, limits: LIMITS});
       throw error;
     }
-    if (path === `${PREFIX}/status` && request.method === 'GET') return response({enabled: true, providers, account: {
-      provider: account.provider, name: account.display_name, deleting: Boolean(account.deleting)}, limits: LIMITS});
+    if (oauth?.[2] === 'link' && request.method === 'POST') {
+      if (account.deleting) fail(409, 'account_deleting');
+      provider(env, oauth[1]);
+      if ((await identitiesOf(env, account.owner)).some(item => item.provider === oauth[1])) fail(409, 'provider_already_linked');
+      return await start(request, env, oauth[1], account.owner);
+    }
+    if (path === `${PREFIX}/status` && request.method === 'GET') {
+      const linked = await identitiesOf(env, account.owner);
+      const current = linked.find(item => item.provider === account.provider) ?? linked[0];
+      return response({enabled: true, providers, account: {provider: account.provider, name: current?.display_name ?? '',
+        deleting: Boolean(account.deleting), identities: linked.map(item => ({provider: item.provider, name: item.display_name}))},
+        limits: LIMITS});
+    }
+    const identityRoute = path.match(IDENTITY_ROUTE);
+    if (identityRoute && request.method === 'DELETE') return await unlink(env, account, identityRoute[1]);
     if (path === `${PREFIX}/logout` && request.method === 'POST') {
       await env.DB.prepare('DELETE FROM cloud_sessions WHERE token = ?').bind(await hash(cookies(request, SESSION))).run();
       return response({signedOut: true}, 200, {'Set-Cookie': cookie(SESSION, '', 0)});

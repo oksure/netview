@@ -10,6 +10,8 @@ export async function cloudRequest(path, options = {}) {
   if (!result.ok) {
     const error = new Error('Cloud request failed.');
     error.status = result.status;
+    // Only the server's fixed error codes are kept; nothing else from the body is shown.
+    try { const code = (await result.json())?.error; if (typeof code === 'string' && /^[a-z_]{1,40}$/.test(code)) error.code = code; } catch { /* no code */ }
     throw error;
   }
   return result;
@@ -67,8 +69,14 @@ export function authorizationUrl(value, provider) {
   return url.href;
 }
 
-export async function startSignIn(provider) {
+// `link` adds the provider to the signed-in account instead of signing in.
+export async function startSignIn(provider, {link = false} = {}) {
   if (!PROVIDER_NAMES.includes(provider)) throw new Error('Unknown provider.');
-  const result = await (await cloudRequest(`/oauth/${provider}/start`, {method: 'POST'})).json();
+  const result = await (await cloudRequest(`/oauth/${provider}/${link ? 'link' : 'start'}`, {method: 'POST'})).json();
   return authorizationUrl(result.url, provider);
+}
+
+export async function unlinkIdentity(provider) {
+  if (!PROVIDER_NAMES.includes(provider)) throw new Error('Unknown provider.');
+  return cloudRequest(`/identities/${provider}`, {method: 'DELETE'});
 }

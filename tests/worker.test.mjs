@@ -755,7 +755,7 @@ test('migration 0004 widens the client cap to 500 and keeps current rows', async
   db.close();
 });
 
-test('migration 0005 adds the cloud tables beside existing usage rows, is retry-safe and matches schema.sql', async () => {
+test('migration 0005 adds the cloud tables beside existing usage rows and is retry-safe', async () => {
   const read = name => readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
   const cloud = await read('0005_cloud_accounts.sql');
   // Only CREATE statements; the bare BEGIN/END lines are trigger bodies, not transactions.
@@ -774,12 +774,7 @@ test('migration 0005 adds the cloud tables beside existing usage rows, is retry-
   db.exec(cloud);
   db.exec(cloud);
   assert.equal(usage(), before, 'existing usage rows are kept');
-  const objects = d => d.prepare("SELECT type, name, sql FROM sqlite_schema WHERE name LIKE 'cloud%' ORDER BY name").all()
-    .map(r => [r.type, r.name, r.sql.replace(/\s+/g, ' ')]);
-  const fresh = new DatabaseSync(':memory:');
-  fresh.exec(schema);
-  assert.deepEqual(objects(db), objects(fresh), 'schema.sql and migration 0005 define the same cloud objects');
-  assert.deepEqual(objects(db).filter(o => o[0] === 'table').map(o => o[1]),
+  assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'cloud%' ORDER BY name").all().map(r => r.name),
     ['cloud_accounts', 'cloud_daily_writes', 'cloud_oauth', 'cloud_projects', 'cloud_sessions']);
   assert.deepEqual(db.prepare('PRAGMA table_info(cloud_accounts)').all().map(r => r.name),
     ['owner', 'provider', 'provider_subject', 'display_name', 'deleting', 'mutation']);
@@ -791,7 +786,52 @@ test('migration 0005 adds the cloud tables beside existing usage rows, is retry-
   assert.throws(() => add.run('42', 'github', '43', 'provider id as owner'), /CHECK/);
   assert.throws(() => add.run(crypto.randomUUID(), 'github', '44', 'x'.repeat(101)), /CHECK/);
   assert.throws(() => db.prepare("UPDATE cloud_accounts SET provider = 'google' WHERE provider_subject = '42' AND provider = 'github'").run(), /cloud_immutable/);
-  db.prepare("UPDATE cloud_accounts SET display_name = 'renamed' WHERE provider = 'github'").run();
+  db.close();
+});
+
+test('migration 0006 moves identities to cloud_identities, keeps every row and ends equal to schema.sql', async () => {
+  const read = name => readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
+  const migration = await read('0006_cloud_identities.sql');
+  assert.doesNotMatch(migration.replace(/--.*$/gm, ''), /\bai_(?:daily|client)_usage\b/u, 'never touches inference tables');
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec(legacySchema);
+  for (const name of ['0002_daily_cap_1000.sql', '0003_client_cap.sql', '0004_client_cap_500.sql', '0005_cloud_accounts.sql']) db.exec(await read(name));
+  db.prepare('INSERT INTO ai_daily_usage VALUES (?, ?)').run('2026-12-06', 321);
+  const [alice, bob] = [crypto.randomUUID(), crypto.randomUUID()];
+  db.prepare("INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name, deleting) VALUES (?, 'github', '7', 'alice', 0)").run(alice);
+  db.prepare("INSERT INTO cloud_accounts (owner, provider, provider_subject, display_name, deleting, mutation) VALUES (?, 'google', 'g-9', 'Bob', 1, 'lock')").run(bob);
+  db.prepare('INSERT INTO cloud_sessions VALUES (?, ?, ?)').run('t-alice', alice, 2000000000);
+  db.prepare('INSERT INTO cloud_sessions VALUES (?, ?, ?)').run('t-bob', bob, 2000000001);
+  const project = crypto.randomUUID();
+  db.prepare("INSERT INTO cloud_projects VALUES (?, ?, 'Kept', 10, 'ready', 5)").run(project, alice);
+  db.prepare("INSERT INTO cloud_daily_writes VALUES ('w', '2026-12-06', 3)").run();
+  db.prepare("INSERT INTO cloud_oauth (state, provider, verifier, expires) VALUES ('s', 'github', 'v', 9)").run();
+  db.exec(migration);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.deepEqual(Object.values(db.prepare('SELECT * FROM ai_daily_usage').get()), ['2026-12-06', 321]);
+  assert.deepEqual(db.prepare('SELECT owner, deleting, mutation FROM cloud_accounts ORDER BY owner').all().map(r => ({...r})),
+    [{owner: alice, deleting: 0, mutation: null}, {owner: bob, deleting: 1, mutation: 'lock'}].sort((a, b) => a.owner.localeCompare(b.owner)));
+  assert.deepEqual(db.prepare('SELECT provider, provider_subject, owner, display_name FROM cloud_identities ORDER BY provider').all().map(r => ({...r})),
+    [{provider: 'github', provider_subject: '7', owner: alice, display_name: 'alice'},
+      {provider: 'google', provider_subject: 'g-9', owner: bob, display_name: 'Bob'}]);
+  assert.deepEqual(db.prepare('SELECT token, owner, provider, expires FROM cloud_sessions ORDER BY token').all().map(r => ({...r})),
+    [{token: 't-alice', owner: alice, provider: 'github', expires: 2000000000}, {token: 't-bob', owner: bob, provider: 'google', expires: 2000000001}]);
+  assert.equal(db.prepare('SELECT name FROM cloud_projects WHERE id = ?').get(project).name, 'Kept');
+  assert.equal(db.prepare('SELECT writes FROM cloud_daily_writes').get().writes, 3);
+  assert.equal(db.prepare('SELECT link_owner FROM cloud_oauth').get().link_owner, '');
+  // Cascades still point at the renamed parent.
+  db.prepare('DELETE FROM cloud_accounts WHERE owner = ?').run(alice);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_projects').get().n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_identities WHERE owner = ?').get(alice).n, 0);
+  // One identity per provider per account, and identities never move between accounts.
+  assert.throws(() => db.prepare("INSERT INTO cloud_identities VALUES ('google', 'g-10', ?, 'x', 0)").run(bob), /UNIQUE/);
+  assert.throws(() => db.prepare("UPDATE cloud_identities SET owner = ? WHERE owner = ?").run(alice, bob), /cloud_immutable/);
+  const shape = d => d.prepare("SELECT type, name, sql FROM sqlite_schema WHERE name LIKE 'cloud%' ORDER BY name").all()
+    .map(r => [r.type, r.name, r.sql.replace(/--.*$/gm, '').replace(/[\s"]+/g, '')]);
+  const fresh = new DatabaseSync(':memory:');
+  fresh.exec(schema);
+  assert.deepEqual(shape(db), shape(fresh), 'schema.sql equals 0005 followed by 0006');
   db.close(); fresh.close();
 });
 

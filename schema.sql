@@ -19,19 +19,29 @@ CREATE TABLE IF NOT EXISTS ai_client_usage (
   PRIMARY KEY (day, client)
 ) STRICT;
 
--- Optional cloud accounts and projects, identical to migrations/0005_cloud_accounts.sql.
--- Unused unless CLOUD_ENABLED="true". `owner` is a random internal UUID; the login
--- identity is (provider, provider_subject). Email is never requested or stored.
+-- Optional cloud accounts and projects: the result of migrations 0005 and 0006.
+-- Unused unless CLOUD_ENABLED="true". `owner` is a random internal UUID. Each login
+-- identity (provider, provider_subject) belongs to one account, and an account holds at
+-- most one identity per provider. Email is never requested or stored.
 CREATE TABLE IF NOT EXISTS cloud_accounts (
   owner TEXT PRIMARY KEY NOT NULL CHECK (length(owner) = 36),
-  provider TEXT NOT NULL CHECK (provider IN ('github', 'google')),
-  provider_subject TEXT NOT NULL CHECK (length(provider_subject) BETWEEN 1 AND 255),
-  display_name TEXT NOT NULL CHECK (length(display_name) <= 100),
   deleting INTEGER NOT NULL DEFAULT 0 CHECK (deleting IN (0, 1)),
-  mutation TEXT,
-  UNIQUE (provider, provider_subject)
+  mutation TEXT
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS cloud_identities (
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'google')),
+  provider_subject TEXT NOT NULL CHECK (length(provider_subject) BETWEEN 1 AND 255),
+  owner TEXT NOT NULL REFERENCES cloud_accounts(owner) ON DELETE CASCADE,
+  display_name TEXT NOT NULL CHECK (length(display_name) <= 100),
+  linked INTEGER NOT NULL,
+  PRIMARY KEY (provider, provider_subject),
+  UNIQUE (owner, provider)
+) STRICT;
+CREATE INDEX IF NOT EXISTS cloud_identities_owner ON cloud_identities(owner);
+
+-- Minimal anti-abuse counter, one row per identity and UTC day; it survives account
+-- deletion and unlinking. `identity` is SHA-256 of the day, provider and subject.
 CREATE TABLE IF NOT EXISTS cloud_daily_writes (
   identity TEXT PRIMARY KEY NOT NULL,
   day TEXT NOT NULL,
@@ -42,6 +52,7 @@ CREATE INDEX IF NOT EXISTS cloud_daily_writes_day ON cloud_daily_writes(day);
 CREATE TABLE IF NOT EXISTS cloud_sessions (
   token TEXT PRIMARY KEY NOT NULL,
   owner TEXT NOT NULL REFERENCES cloud_accounts(owner) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'google')),
   expires INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS cloud_sessions_owner ON cloud_sessions(owner);
@@ -53,7 +64,8 @@ CREATE TABLE IF NOT EXISTS cloud_oauth (
   verifier TEXT NOT NULL,
   expires INTEGER NOT NULL,
   -- Keyed hash of the client's address prefix ('' when the edge gave none).
-  client TEXT NOT NULL DEFAULT ''
+  client TEXT NOT NULL DEFAULT '',
+  link_owner TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS cloud_projects (
@@ -76,7 +88,7 @@ CREATE TRIGGER IF NOT EXISTS cloud_project_immutable BEFORE UPDATE OF owner, id,
 BEGIN
   SELECT RAISE(ABORT, 'cloud_immutable');
 END;
-CREATE TRIGGER IF NOT EXISTS cloud_account_identity_immutable BEFORE UPDATE OF owner, provider, provider_subject ON cloud_accounts
+CREATE TRIGGER IF NOT EXISTS cloud_identity_immutable BEFORE UPDATE OF provider, provider_subject, owner ON cloud_identities
 BEGIN
   SELECT RAISE(ABORT, 'cloud_immutable');
 END;
