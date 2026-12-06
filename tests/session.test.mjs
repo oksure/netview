@@ -431,6 +431,19 @@ test('built-in recipes resolve only fingerprint-verified canonical datasets, nev
   await assert.rejects(parseRecipe(JSON.stringify(local), graph()), /does not match/);
 });
 
+test('a Les Miserables recipe made before computed communities still opens the built-in', async () => {
+  const entry = catalog.find(item => item.key === 'lesmis');
+  const [legacy] = entry.legacyGraphs;
+  assert.ok(legacy.nodes.every(node => node.type === 'Character'));
+  const old = await createRecipe(legacy, {...view(), path: ['Valjean'], expanded: []});
+  old.sourceKey = 'lesmis'; // what the recipe carried when it was made
+  const restored = await parseRecipe(JSON.stringify(old));
+  assert.deepEqual(restored.graph, entry.graph);
+  assert.equal(restored.sourceKey, 'lesmis');
+  old.sourceKey = 'karate';
+  await assert.rejects(parseRecipe(JSON.stringify(old)), /does not match/);
+});
+
 test('recipe parser rejects added graph rows, free text, answers, layout, flags, and unknown fields', async () => {
   const original = await createRecipe(graph(), view());
   for (const change of [value => { value.graph = graph(); }, value => { value.url = 'https://example.invalid'; },

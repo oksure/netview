@@ -28,6 +28,8 @@ export const catalog = [
     key: 'lesmis', graph: graph(lesmis, 'Les Mis\u00e9rables', (attrs, id) => lesmisCommunities.get(id), 'coappearance'),
     source: 'NetworkX 3.5: les_miserables_graph (Knuth, 1993)', url: `${sourceUrl}#L289-L554`,
     typeNote: '노드 색은 공동 등장 가중치로 계산한 커뮤니티(Louvain)입니다. 원작의 인물 분류가 아닙니다.',
+    // Until 2026-12-06 every character had the single type 'Character'.
+    get legacyGraphs() { return [{ ...this.graph, nodes: this.graph.nodes.map(node => ({ ...node, type: 'Character' })) }]; },
   },
   {
     key: 'karate', graph: graph(karate, "Zachary's Karate Club", attrs => attrs.club, 'interaction'),

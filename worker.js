@@ -114,7 +114,8 @@ export function clientPrefix(ip) {
   return `${groups.slice(0, 4).map(g => g.padStart(4, '0')).join(':')}::/64`;
 }
 
-// Day-scoped keyed hash: rows hold no address, and yesterday's keys cannot be linked to today's.
+// Keyed hash of day and prefix: rows hold no address, and without the secret a day's keys cannot be
+// linked to another day's. Whoever holds the secret could still test candidate IPv4 addresses.
 async function clientKey(salt, day, prefix) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(salt),
     { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);

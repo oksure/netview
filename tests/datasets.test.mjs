@@ -20,8 +20,8 @@ test('catalog has stable unique keys, provenance and Les Miserables as the defau
   assert.deepEqual(catalog.map(entry => entry.key), ['lesmis', 'karate', 'davis', 'orbit', 'supply', 'citations', 'model']);
   assert.equal(defaultGraph, byKey('lesmis'));
   for (const entry of catalog) {
-    assert.deepEqual(Object.keys(entry).filter(k => k !== 'typeNote').sort(), ['graph', 'key', 'source', 'url']);
-    if ('typeNote' in entry) assert.equal(entry.key, 'lesmis');
+    assert.deepEqual(Object.keys(entry).filter(k => !['typeNote', 'legacyGraphs'].includes(k)).sort(), ['graph', 'key', 'source', 'url']);
+    if ('typeNote' in entry || 'legacyGraphs' in entry) assert.equal(entry.key, 'lesmis');
     assert.ok(entry.source.length > 0);
     const url = new URL(entry.url, 'https://example.invalid/');
     assert.equal(url.protocol, 'https:');

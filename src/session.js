@@ -278,7 +278,11 @@ export async function parseRecipe(source, currentGraph = null) {
   let graph = currentGraph == null ? null : validateGraph(currentGraph);
   if (!graph || await graphFingerprint(graph) !== fingerprint.value) {
     const entry = catalog.find(entry => entry.key === value.sourceKey);
-    graph = entry && await graphFingerprint(entry.graph) === fingerprint.value ? validateGraph(entry.graph) : null;
+    // Built-ins whose display data changed keep accepting recipes made from the earlier version.
+    const known = entry ? [entry.graph, ...(entry.legacyGraphs ?? [])] : [];
+    let match = false;
+    for (const candidate of known) if (await graphFingerprint(candidate) === fingerprint.value) { match = true; break; }
+    graph = match ? validateGraph(entry.graph) : null;
   }
   if (!graph) throw new RecipeError('mismatch');
   return {graph, view: recipeView(value.view, graph), sourceKey: canonicalSourceKey(graph)};

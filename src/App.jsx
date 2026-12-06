@@ -153,6 +153,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
   <section className="datasetCard">
    <h2 className="datasetName">{g.name}</h2>
    <div className="tags"><span className="tag">{entry?'예제 데이터':'내 CSV'}</span><span className="tag">{directionLabel}</span></div>
+   {entry?.typeNote&&<p className="typeNote">{entry.typeNote}</p>}
    <dl className="stats">
     <div><dt>노드</dt><dd>{num(g.nodes.length)}</dd></div>
     <div><dt>엣지</dt><dd>{num(g.edges.length)}</dd></div>
@@ -201,7 +202,6 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
    <ForceGraphCanvas key={camera.rev} initialLayout={camera.snapshot} layoutRef={layoutRef} data={graph} selectedNodeId={id} onNodeClick={n=>go(n.id)} directed={g.directed} showLabels={labels} mode={mode} frozen={frozen} fitTrigger={fit} pinTrigger={pin} unpinTrigger={unpin} onPinsChange={countPins} linkDistance={70} chargeStrength={-120} palette={canvasPalette}/>
    <div className="legend" aria-label="범례">
     <ul>{[...types].slice(0,8).map(([t,c])=><li key={t}><i className="swatch" style={{background:c}} aria-hidden="true"/>{t}</li>)}{types.size>8&&<li className="muted">외 {types.size-8}개 유형</li>}</ul>
-    {entry?.typeNote&&<p className="typeNote">{entry.typeNote}</p>}
     {scale&&<p className="weightKey" aria-label={`선 굵기는 가중치를 나타냅니다. 범위 ${num(scale.lo)}에서 ${num(scale.hi)}`}><span>선 굵기 = 가중치</span><i style={{height:scale.width(scale.lo)}} aria-hidden="true"/><span className="mono">{num(scale.lo)}</span><i style={{height:scale.width((scale.lo+scale.hi)/2)}} aria-hidden="true"/><i style={{height:scale.width(scale.hi)}} aria-hidden="true"/><span className="mono">{num(scale.hi)}</span></p>}
     <p className="visibleCount">{num(graph.nodes.length)}개 노드, {num(graph.links.length)}개 엣지 표시</p>
    </div>
