@@ -257,6 +257,22 @@ async function link(request, env, name, identity, owner) {
     SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM cloud_identities WHERE owner = ? AND provider = ?)
     ON CONFLICT(provider, provider_subject) DO NOTHING RETURNING owner`)
     .bind(name, identity.subject, owner, identity.name, now(), owner, name).first();
+  if (added) {
+    // A new identity starts the day at the account's highest count, so linking and then
+    // unlinking the old identity does not reset the day's write budget.
+    const day = new Date().toISOString().slice(0, 10);
+    const others = await identitiesOf(env, owner);
+    let used = 0;
+    for (const item of others) {
+      if (item.provider === name) continue;
+      const row = await env.DB.prepare('SELECT writes FROM cloud_daily_writes WHERE identity = ? AND day = ?')
+        .bind(await hash(`${day}:${item.provider}:${item.provider_subject}`), day).first();
+      used = Math.max(used, row?.writes ?? 0);
+    }
+    if (used > 0) await env.DB.prepare(`INSERT INTO cloud_daily_writes (identity, day, writes) VALUES (?, ?, ?)
+      ON CONFLICT(identity) DO UPDATE SET writes = MAX(writes, excluded.writes)`)
+      .bind(await hash(`${day}:${name}:${identity.subject}`), day, used).run();
+  }
   if (!added) {
     const holder = await env.DB.prepare('SELECT owner FROM cloud_identities WHERE provider = ? AND provider_subject = ?')
       .bind(name, identity.subject).first();
@@ -268,14 +284,24 @@ async function link(request, env, name, identity, owner) {
 }
 
 // Removes one sign-in method. The last identity stays: deleting the account is the way out.
-async function unlink(env, account, name) {
+async function unlink(request, env, account, name) {
   if (!Object.hasOwn(PROVIDERS, name)) fail(404, 'identity_not_found');
   const owner = account.owner;
   const removed = await env.DB.prepare(`DELETE FROM cloud_identities WHERE owner = ? AND provider = ?
     AND (SELECT COUNT(*) FROM cloud_identities WHERE owner = ?) > 1
     AND EXISTS (SELECT 1 FROM cloud_accounts WHERE owner = ? AND deleting = 0) RETURNING provider`)
     .bind(owner, name, owner, owner).first();
-  if (removed) return response({unlinked: name});
+  if (removed) {
+    // Sessions opened through the removed identity end; the current one stays, re-tagged
+    // to a remaining identity, so unlinking a lost provider also locks it out.
+    const current = await hash(cookies(request, SESSION));
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM cloud_sessions WHERE owner = ? AND provider = ? AND token != ?').bind(owner, name, current),
+      env.DB.prepare(`UPDATE cloud_sessions SET provider = (SELECT provider FROM cloud_identities WHERE owner = ? ORDER BY provider LIMIT 1)
+        WHERE token = ? AND owner = ? AND provider = ?`).bind(owner, current, owner, name),
+    ]);
+    return response({unlinked: name});
+  }
   const held = await env.DB.prepare('SELECT 1 AS found FROM cloud_identities WHERE owner = ? AND provider = ?').bind(owner, name).first();
   if (!held) fail(404, 'identity_not_found');
   fail(409, account.deleting ? 'account_deleting' : 'last_identity');
@@ -432,12 +458,12 @@ export async function handleCloud(request, env) {
     if (path === `${PREFIX}/status` && request.method === 'GET') {
       const linked = await identitiesOf(env, account.owner);
       const current = linked.find(item => item.provider === account.provider) ?? linked[0];
-      return response({enabled: true, providers, account: {provider: account.provider, name: current?.display_name ?? '',
+      return response({enabled: true, providers, account: {provider: current?.provider ?? account.provider, name: current?.display_name ?? '',
         deleting: Boolean(account.deleting), identities: linked.map(item => ({provider: item.provider, name: item.display_name}))},
         limits: LIMITS});
     }
     const identityRoute = path.match(IDENTITY_ROUTE);
-    if (identityRoute && request.method === 'DELETE') return await unlink(env, account, identityRoute[1]);
+    if (identityRoute && request.method === 'DELETE') return await unlink(request, env, account, identityRoute[1]);
     if (path === `${PREFIX}/logout` && request.method === 'POST') {
       await env.DB.prepare('DELETE FROM cloud_sessions WHERE token = ?').bind(await hash(cookies(request, SESSION))).run();
       return response({signedOut: true}, 200, {'Set-Cookie': cookie(SESSION, '', 0)});

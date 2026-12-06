@@ -91,7 +91,8 @@ user links a second provider from the menu (`POST /oauth/:provider/link`): the
 callback adds the identity only if the browser still holds a live session of the
 same account and the identity belongs to no other account (`identity_in_use`).
 Unlinking removes one identity and keeps the account, its projects and the current
-session; the last identity cannot be removed (`last_identity`). An unlinked
+session; other sessions opened through that identity end. The last identity cannot
+be removed (`last_identity`). An unlinked
 identity that signs in again gets a new, empty account.
 Display names are stripped of control, zero-width and bidi override characters
 and bounded to 100 characters. Email, profile picture and every other provider
@@ -149,7 +150,10 @@ cookie/popup behavior, R2 privacy and the D1 migration before enabling.
    `npx wrangler d1 execute netview-lab-usage --remote --command "SELECT name FROM sqlite_schema WHERE name LIKE 'cloud%'"`
 2. Apply the migrations in order:
    `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0005_cloud_accounts.sql`, then
-   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0006_cloud_identities.sql`
+   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0006_cloud_identities.sql`.
+   0006 removes columns an older Worker reads: on a live deployment either set
+   `CLOUD_ENABLED` to `"false"` first, or deploy the matching Worker right after
+   applying it (cloud requests fail with 503 in between; no data is lost).
 3. Create the private bucket before any deploy: `npx wrangler r2 bucket create netview`,
    then confirm public access stays disabled.
 4. Make sure `NETVIEW_CLIENT_SALT` is set (`npx wrangler secret list`); sign-in
@@ -196,7 +200,8 @@ a nonce CSP; their status code and a `data-result` code (`ok`, `linked`, `identi
 - Names are limited to 100 characters. No overwrite route: delete an old
   project and save a new one. The dialog confirms destructive actions.
 - At most **30 save reservations per provider identity per UTC day**. Each
-  save is charged to every identity linked to the account, so unlinking or
+  save is charged to every identity linked to the account, and a newly linked
+  identity starts the day at the account's highest count, so linking, unlinking or
   re-creating does not reset the day's budget.
   Failed/ambiguous saves and quota rejections consume attempts. Deleting a
   project does not reset attempts, nor does deleting and recreating an account.

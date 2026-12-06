@@ -692,7 +692,9 @@ test('unlinking removes one sign-in method, never the last, and keeps projects a
   assert.deepEqual(await expect(await call('/identities/github', {method: 'DELETE'}), 200), {unlinked: 'github'});
   assert.deepEqual(identitiesOf(db, owners.alice), ['google:g-alice']);
   const status = await expect(await call('/status'), 200);
-  assert.deepEqual(status.account, {provider: 'github', name: 'Alice G', deleting: false, identities: [{provider: 'google', name: 'Alice G'}]});
+  // The current session was opened through GitHub; it stays and is re-tagged to Google.
+  assert.deepEqual(status.account, {provider: 'google', name: 'Alice G', deleting: false, identities: [{provider: 'google', name: 'Alice G'}]});
+  assert.equal(db.prepare('SELECT provider FROM cloud_sessions WHERE token = ?').get(await digest(fixture.tokens.alice)).provider, 'google');
   assert.equal((await expect(await call('/projects'), 200)).projects.length, 1, 'projects stay with the account');
   await expect(await call('/identities/github', {method: 'DELETE'}), 404, 'identity_not_found');
   await expect(await call('/identities/google', {method: 'DELETE'}), 409, 'last_identity');
@@ -715,4 +717,28 @@ test('the daily write budget is charged to every linked identity', async t => {
   assert.deepEqual([writes(github), writes(google)], [1, 1]);
   db.prepare('UPDATE cloud_daily_writes SET writes = 30 WHERE identity = ?').run(google);
   await expect(await save('alice', 'Second'), 409, 'account_busy_or_write_limit');
+});
+
+test('unlinking a provider ends the other sessions opened through it, but not the current one', async t => {
+  const fixture = await setup(t), {db, owners, call} = fixture;
+  db.prepare("INSERT INTO cloud_identities VALUES ('google', 'g-alice', ?, 'Alice G', 0)").run(owners.alice);
+  const other = 'C'.repeat(43), third = 'D'.repeat(43);
+  db.prepare("INSERT INTO cloud_sessions VALUES (?, ?, 'google', ?)").run(await digest(other), owners.alice, timestamp() + 3600);
+  db.prepare("INSERT INTO cloud_sessions VALUES (?, ?, 'github', ?)").run(await digest(third), owners.alice, timestamp() + 3600);
+  await expect(await call('/identities/google', {method: 'DELETE'}), 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_sessions WHERE token = ?').get(await digest(other)).n, 0, 'the Google session ended');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_sessions WHERE token = ?').get(await digest(third)).n, 1, 'other GitHub sessions stay');
+  await expect(await call('/projects'), 200);
+});
+
+test('a newly linked identity starts the day at the account\'s highest write count', async t => {
+  const fixture = await setup(t), {db, env, owners, call, save} = fixture;
+  const day = new Date().toISOString().slice(0, 10);
+  db.prepare('INSERT INTO cloud_daily_writes VALUES (?, ?, 30)').run(await digest(`${day}:github:1`), day);
+  googleMock(t, {identity: {sub: 'g-alice', name: 'Alice G'}});
+  await expectPage(await handleCloud(callbackRequest(await beginLink(fixture, 'google')), env), 200, 'linked');
+  assert.equal(db.prepare('SELECT writes FROM cloud_daily_writes WHERE identity = ?').get(await digest(`${day}:google:g-alice`)).writes, 30);
+  await expect(await call('/identities/github', {method: 'DELETE'}), 200);
+  await expect(await save(), 409, 'account_busy_or_write_limit');
+  assert.ok(owners.alice);
 });
