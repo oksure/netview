@@ -1,12 +1,18 @@
+// An edge's own direction wins over the graph default (CSV imports may mix both).
+export const edgeDirected = (g, edge) => edge.directed ?? g.directed;
+export const hasDirectedEdge = g => g.edges.some(edge => edgeDirected(g, edge));
+
 // Keep complete observed simple paths at this deliberately small (1-2 hop) scope.
 function pathsFrom(g, center, excluded, direction, hops) {
   const adjacent = new Map(g.nodes.map(node => [node.id, []]));
+  const oriented = hasDirectedEdge(g);
   for (const edge of g.edges) {
     if (!adjacent.has(edge.source) || !adjacent.has(edge.target)) continue;
-    if (!g.directed || direction === 'downstream') {
+    const directed = edgeDirected(g, edge);
+    if (!directed || direction === 'downstream') {
       adjacent.get(edge.source).push({ to: edge.target, edge });
     }
-    if (!g.directed || direction === 'upstream') {
+    if (!directed || direction === 'upstream') {
       adjacent.get(edge.target).push({ to: edge.source, edge });
     }
   }
@@ -17,7 +23,7 @@ function pathsFrom(g, center, excluded, direction, hops) {
       if (nodes.includes(to)) continue;
       const nextNodes = [...nodes, to], nextEdges = [...edges, edge];
       if (!excluded.has(to)) {
-        const path = g.directed && direction === 'upstream'
+        const path = oriented && direction === 'upstream'
           ? { nodes: [...nextNodes].reverse(), edges: [...nextEdges].reverse() }
           : { nodes: nextNodes, edges: nextEdges };
         if (!found.has(to)) found.set(to, []);
@@ -47,5 +53,5 @@ export function compareNeighborhoods(g, a, b, { direction = 'upstream', hops = 1
     const key = aPaths.length && bPaths.length ? 'common' : aPaths.length ? 'aOnly' : 'bOnly';
     groups[key].push({ node, aPaths, bPaths });
   }
-  return { a, b, hops, direction: g.directed ? direction : 'undirected', groups };
+  return { a, b, hops, direction: hasDirectedEdge(g) ? direction : 'undirected', groups };
 }

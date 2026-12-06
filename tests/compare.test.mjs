@@ -106,3 +106,25 @@ test('empty neighborhoods remain empty and invalid choices fail explicitly', () 
   assert.throws(() => compareNeighborhoods(graph, 'a', 'a'), RangeError);
   assert.throws(() => compareNeighborhoods(graph, 'a', 'missing'), RangeError);
 });
+
+test('each edge keeps its own direction over the graph default', () => {
+  // Undirected default with one explicit arrow B -> X.
+  const g = { name: 'Mixed', directed: false, nodes: ['A', 'B', 'X', 'Y'].map(id => ({ id, label: id, type: 't', attrs: {} })),
+    edges: [
+      { source: 'X', target: 'A', relation: 'r', row: 2 },
+      { source: 'B', target: 'X', relation: 'r', row: 3, directed: true },
+      { source: 'Y', target: 'B', relation: 'r', row: 4 },
+    ] };
+  const up = compareNeighborhoods(g, 'A', 'B', { direction: 'upstream' });
+  assert.equal(up.direction, 'upstream');
+  // A reaches X through an undirected edge; B -> X points away from B, so X is not upstream of B.
+  assert.deepEqual(up.groups.aOnly.map(r => r.node.id), ['X']);
+  assert.deepEqual(up.groups.bOnly.map(r => r.node.id), ['Y']);
+  const down = compareNeighborhoods(g, 'A', 'B', { direction: 'downstream' });
+  assert.deepEqual(down.groups.common.map(r => r.node.id), ['X']);
+  // Directed default with one explicitly undirected edge is traversable both ways.
+  const h = { ...g, directed: true, edges: [{ source: 'A', target: 'Y', relation: 'r', row: 2, directed: false },
+    { source: 'Y', target: 'B', relation: 'r', row: 3 }] };
+  assert.deepEqual(compareNeighborhoods(h, 'A', 'B', { direction: 'upstream' }).groups.common.map(r => r.node.id), ['Y']);
+  assert.deepEqual(compareNeighborhoods(h, 'A', 'B', { direction: 'downstream' }).groups.aOnly.map(r => r.node.id), ['Y']);
+});
