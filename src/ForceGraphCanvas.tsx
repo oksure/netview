@@ -419,11 +419,12 @@ export default function ForceGraphCanvas({
 
   const linkWidth = useCallback(
     (link: GraphLink) => {
-      if (!hoverNeighbors || !hoverNodeId) return link.value ? Math.min(Math.sqrt(link.value), 3) : 0.8;
+      const base = link.value ?? 1;
+      if (!hoverNeighbors || !hoverNodeId) return base;
       const src = getNodeId(link.source as GraphNode | string);
       const tgt = getNodeId(link.target as GraphNode | string);
       const isConnected = (src === hoverNodeId || tgt === hoverNodeId);
-      return isConnected ? 2 : 0.3;
+      return isConnected ? Math.max(base, 1.4) + 0.4 : 0.3;
     },
     [hoverNeighbors, hoverNodeId]
   );

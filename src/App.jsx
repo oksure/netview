@@ -11,7 +11,7 @@ import ModelDemo from './ModelDemo'
 import CloudMenu from '../cloud/CloudMenu'
 import {sampleView,sampleLink} from './share'
 import {catalog} from './datasets'
-import {canShowAll,projectGraph} from './viewGraph'
+import {canShowAll,projectGraph,weightScale} from './viewGraph'
 import {indexGraph,inquire,other} from './inquiry'
 import {useTheme,themeLabels} from './theme'
 import './tokens.css'
@@ -38,8 +38,13 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  const lock=useRef(false),layoutRef=useRef(null),history=useRef([]),active=useRef(null),searchRef=useRef(null),composer=useRef(null)
  const idx=useMemo(()=>indexGraph(g),[g]), id=path.at(-1), node=idx.nodes.get(id), rows=idx.adjacent.get(id)
  active.current=id
+ const weighted=useMemo(()=>g.edges.some(e=>typeof e.weight==='number'),[g])
+ const scale=useMemo(()=>weightScale(g),[g])
  const visibleRows=useMemo(()=>relation?rows.filter(e=>e.relation===relation):rows,[rows,relation])
- const peers=useMemo(()=>[...new Set(visibleRows.map(e=>other(e,id)).filter(k=>k!==id))],[visibleRows,id])
+ const tie=useMemo(()=>{const m=new Map();for(const e of visibleRows){const k=other(e,id);if(k===id)continue;m.set(k,(m.get(k)??0)+(typeof e.weight==='number'?e.weight:0))}return m},[visibleRows,id])
+ // Weighted graphs list the strongest ties first; ties keep CSV order.
+ const peers=useMemo(()=>{const ks=[...tie.keys()];return weighted?ks.sort((a,b)=>tie.get(b)-tie.get(a)):ks},[tie,weighted])
+ const strength=useMemo(()=>rows.reduce((t,e)=>t+(typeof e.weight==='number'?e.weight:0),0),[rows])
  const allPeers=useMemo(()=>new Set(rows.map(e=>other(e,id)).filter(k=>k!==id)).size,[rows,id])
  const flow=useMemo(()=>{let inn=0,out=0;for(const e of rows){if(!(e.directed??g.directed))continue;if(e.target===id)inn++;if(e.source===id)out++}return {inn,out}},[rows,id,g])
  const relations=useMemo(()=>[...new Set(g.edges.map(e=>e.relation).filter(Boolean))].sort(),[g])
@@ -47,7 +52,6 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  const typeOrder=useMemo(()=>new Map([...new Set(g.nodes.map(n=>n.type))].map((t,i)=>[t,i])),[g])
  const types=useMemo(()=>new Map([...typeOrder].map(([t,i])=>[t,theme.palette.categories[i%theme.palette.categories.length]])),[typeOrder,theme.palette])
  const canvasPalette=useMemo(()=>({...theme.palette,typeColor:t=>types.get(t)}),[theme.palette,types])
- const weighted=useMemo(()=>g.edges.some(e=>typeof e.weight==='number'),[g])
  const directions=useMemo(()=>new Set(g.edges.map(e=>e.directed??g.directed)),[g])
  const directed=directions.size>1||(directions.values().next().value??g.directed)
  const directionLabel=directions.size>1?'혼합 방향':(directed?'방향 그래프':'무방향 그래프')
@@ -76,7 +80,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
    if(!aiAllowed||lock.current||!q.trim())return;lock.current=true;setBusy(true);setWarning('')
    try {
      const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q.trim()}),signal:AbortSignal.timeout(35000)})
-     if(!r.ok)throw Error(r.status===429?'오늘의 AI 체험 한도에 도달했습니다. 그래프 탐색은 계속할 수 있습니다.':'AI에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.')
+     if(!r.ok)throw Error(r.status===429?'오늘 쓸 수 있는 AI 질문을 모두 썼습니다. 그래프 탐색은 계속할 수 있습니다.':'AI에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.')
      const {op,yearFilter}=await r.json();const result=inquire(idx,id,op,yearFilter)
      setAnswers(prev=>new Map(prev).set(id,{...result,q,plan:yearFilter?{op,yearFilter}:{op}}));if(active.current===id)setQuestion('')
    } catch(e){if(active.current===id)setWarning(e.message)}finally{lock.current=false;setBusy(false)}
@@ -152,6 +156,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
     {entry&&entry.key!=='orbit'&&<li><a href="/dataset-notices.txt" target="_blank" rel="noreferrer"><FileText size={13} aria-hidden="true"/>데이터 설명과 이용 조건</a></li>}
     <li><a href="/about.html" target="_blank" rel="noreferrer"><ShieldCheck size={13} aria-hidden="true"/>데이터 처리 안내</a></li>
    </ul>
+   <p className="supportNote">누구나 무료로 쓰는 공개 도구입니다. 한국연구재단 우수신진연구(NRF-2022R1C1C1011888) 지원으로 개발했습니다. <a href="/about.html#free" target="_blank" rel="noreferrer">이용 원칙</a></p>
   </section>
   <section className="nodeIndex">
    <div className="sectionHead"><h3>노드</h3><span className="count">{num(filtered.length)}</span></div>
@@ -188,6 +193,8 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
    <ForceGraphCanvas key={camera.rev} initialLayout={camera.snapshot} layoutRef={layoutRef} data={graph} selectedNodeId={id} onNodeClick={n=>go(n.id)} directed={g.directed} showLabels={labels} mode={mode} frozen={frozen} fitTrigger={fit} pinTrigger={pin} unpinTrigger={unpin} onPinsChange={countPins} linkDistance={70} chargeStrength={-120} palette={canvasPalette}/>
    <div className="legend" aria-label="범례">
     <ul>{[...types].slice(0,8).map(([t,c])=><li key={t}><i className="swatch" style={{background:c}} aria-hidden="true"/>{t}</li>)}{types.size>8&&<li className="muted">외 {types.size-8}개 유형</li>}</ul>
+    {entry?.typeNote&&<p className="typeNote">{entry.typeNote}</p>}
+    {scale&&<p className="weightKey" aria-label={`선 굵기는 가중치를 나타냅니다. 범위 ${num(scale.lo)}에서 ${num(scale.hi)}`}><span>선 굵기 = 가중치</span><i style={{height:scale.width(scale.lo)}} aria-hidden="true"/><span className="mono">{num(scale.lo)}</span><i style={{height:scale.width((scale.lo+scale.hi)/2)}} aria-hidden="true"/><i style={{height:scale.width(scale.hi)}} aria-hidden="true"/><span className="mono">{num(scale.hi)}</span></p>}
     <p className="visibleCount">{num(graph.nodes.length)}개 노드, {num(graph.links.length)}개 엣지 표시</p>
    </div>
    <button type="button" className="fit iconButton" aria-label="화면 맞춤" data-tip="화면 맞춤 (F)" onClick={()=>setFit(v=>v+1)}><LocateFixed size={17} aria-hidden="true"/></button>
@@ -204,13 +211,14 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
    <dl className="nodeStats">
     <div><dt>이웃</dt><dd>{num(allPeers)}</dd></div>
     <div><dt>엣지</dt><dd>{num(rows.length)}</dd></div>
+    {weighted&&<div><dt>가중치 합</dt><dd>{num(strength)}</dd></div>}
     {idx.hasDirection&&<><div><dt>들어옴</dt><dd>{num(flow.inn)}</dd></div><div><dt>나감</dt><dd>{num(flow.out)}</dd></div></>}
    </dl>
   </section>
   <section className="panel">
    <div className="sectionHead"><h3>직접 연결</h3><span className="count">{num(peers.length)}</span></div>
    {relations.length>1&&<label className="relationPicker"><span>관계</span><select value={relation} aria-label="표시 관계" onChange={e=>{filterRelation(e.target.value);setExpanded([]);moreRows(40);morePeers(40)}}><option value="">전체</option>{relations.map(r=><option key={r}>{r}</option>)}</select><ChevronDown size={13} aria-hidden="true"/></label>}
-   <div className="peers">{peers.slice(0,peerLimit).map(k=>{const p=idx.nodes.get(k),on=expanded.includes(k);return <div className="peerRow" key={k}><button type="button" className="peerName" onClick={()=>go(k)}><i className="swatch" style={{background:types.get(p.type)}} aria-hidden="true"/><span>{p.label}</span><ChevronRight size={14} aria-hidden="true"/></button><button type="button" className="branch" title={on?'이웃 접기':'중심을 유지하고 이웃 펼치기'} aria-label={'이웃 펼치기: '+p.label} aria-pressed={on} disabled={!on&&expanded.length>=20} onClick={()=>branch(k)}>{on?<Minus size={14} aria-hidden="true"/>:<GitBranch size={14} aria-hidden="true"/>}</button></div>})}
+   <div className="peers">{peers.slice(0,peerLimit).map(k=>{const p=idx.nodes.get(k),on=expanded.includes(k);return <div className="peerRow" key={k}><button type="button" className="peerName" onClick={()=>go(k)}><i className="swatch" style={{background:types.get(p.type)}} aria-hidden="true"/><span>{p.label}</span>{weighted&&<em className="tieWeight" title="이 노드와 잇는 엣지의 가중치 합">{num(tie.get(k))}</em>}<ChevronRight size={14} aria-hidden="true"/></button><button type="button" className="branch" title={on?'이웃 접기':'중심을 유지하고 이웃 펼치기'} aria-label={'이웃 펼치기: '+p.label} aria-pressed={on} disabled={!on&&expanded.length>=20} onClick={()=>branch(k)}>{on?<Minus size={14} aria-hidden="true"/>:<GitBranch size={14} aria-hidden="true"/>}</button></div>})}
     {peers.length>peerLimit&&<button type="button" className="more" onClick={()=>morePeers(n=>n+40)}>이웃 40개 더 보기</button>}
     {!peers.length&&<p className="empty">{relation?'이 관계로 연결된 노드가 없습니다.':'연결된 노드가 없습니다.'}</p>}</div>
   </section>

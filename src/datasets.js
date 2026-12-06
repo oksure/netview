@@ -1,5 +1,6 @@
 import orbit from './sample.js';
 import lesmis from './datasets/lesmis.js';
+import lesmisCommunities from './datasets/lesmis-communities.js';
 import karate from './datasets/karate.js';
 import davis from './datasets/davis.js';
 import { supply, citations } from './datasets/synthetic.js';
@@ -9,7 +10,7 @@ function graph(data, name, type, relation) {
   return {
     name, directed: false,
     nodes: data.nodes.map(([id, attrs], index) => ({
-      id: String(id), label: String(id), type: type(attrs), attrs: { ...attrs }, row: index + 2,
+      id: String(id), label: String(id), type: type(attrs, id), attrs: { ...attrs }, row: index + 2,
     })),
     edges: data.edges.map(([source, target, attrs], index) => ({
       source: String(source), target: String(target), relation, row: index + 2,
@@ -20,11 +21,13 @@ function graph(data, name, type, relation) {
 
 const sourceUrl = 'https://github.com/networkx/networkx/blob/networkx-3.5/networkx/generators/social.py';
 
-// The first entry is the default; club types are observed affiliations, not inferred communities.
+// The first entry is the default. Karate club types are observed affiliations; Les Mis\u00e9rables types are
+// computed weighted Louvain communities (see DATASETS.md), named after each group's strongest member.
 export const catalog = [
   {
-    key: 'lesmis', graph: graph(lesmis, 'Les Mis\u00e9rables', () => 'Character', 'coappearance'),
+    key: 'lesmis', graph: graph(lesmis, 'Les Mis\u00e9rables', (attrs, id) => lesmisCommunities.get(id), 'coappearance'),
     source: 'NetworkX 3.5: les_miserables_graph (Knuth, 1993)', url: `${sourceUrl}#L289-L554`,
+    typeNote: '노드 색은 공동 등장 가중치로 계산한 커뮤니티(Louvain)입니다. 원작의 인물 분류가 아닙니다.',
   },
   {
     key: 'karate', graph: graph(karate, "Zachary's Karate Club", attrs => attrs.club, 'interaction'),

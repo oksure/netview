@@ -20,7 +20,9 @@ with sync_playwright() as p:
     catalog = page.get_by_role("combobox",name="데이터셋 선택")
     expect(catalog).to_have_value("lesmis")
     expect(page.locator(".legend")).to_contain_text("77개 노드, 254개 엣지")
-    rgb = page.evaluate("[...getComputedStyle(document.querySelector('.legend .swatch')).backgroundColor.matchAll(/\\d+/g)].slice(0,3).map(Number)")
+    # Every legend colour counts: Les Miserables nodes are split across computed communities.
+    rgb = page.evaluate("[...document.querySelectorAll('.legend .swatch')].map(e=>[...getComputedStyle(e).backgroundColor.matchAll(/\\d+/g)].slice(0,3).map(Number))")
+    assert len(rgb) == 6, rgb
     canvas = page.locator("canvas").first
     expect(canvas).to_be_visible()
     page.wait_for_function("""() => {const c=document.querySelector('canvas'); if(!c?.width) return false;
@@ -28,10 +30,10 @@ with sync_playwright() as p:
       let n=0; for(let i=0;i<a.length;i+=4) if(a[i+3]>180 && a[i+1]-a[i]>20 && ++n>50)return true; return false}""")
     assert page.evaluate("() => [...document.querySelectorAll('body *')].every(e=>{const r=e.getBoundingClientRect();if(!r.width||(r.left>=-1&&r.right<=innerWidth+1))return true;for(let a=e.parentElement;a&&a!==document.body;a=a.parentElement){if(getComputedStyle(a).overflowX!=='visible'){const q=a.getBoundingClientRect();return q.left>=-1&&q.right<=innerWidth+1}}return false})")
     # Count distinct foreground runs, rather than accepting one node at a canvas edge.
-    page.wait_for_function("""([R,G,B]) => {const c=document.querySelector('canvas'), w=c.width,h=c.height;
+    page.wait_for_function("""(colors) => {const c=document.querySelector('canvas'), w=c.width,h=c.height;
       const d=c.getContext('2d').getImageData(0,0,w,h).data; let runs=0;
       for(let y=0;y<h;y+=3){let last=false;for(let x=0;x<w;x++){
-        const i=4*(y*w+x), dot=d[i]===R && d[i+1]===G && d[i+2]===B && d[i+3]>220;
+        const i=4*(y*w+x), dot=d[i+3]>220 && colors.some(([R,G,B])=>d[i]===R && d[i+1]===G && d[i+2]===B);
         if(dot&&!last)runs++;last=dot;
       }}return runs>24}""", arg=rgb, timeout=2000)
     if args.shots:
@@ -77,8 +79,8 @@ with sync_playwright() as p:
       # A real pointer drag (not the toolbar) should pin the node it lands on.
       page.mouse.move(0,0)
       page.wait_for_timeout(500)
-      pixel = canvas.evaluate("""(c,[R,G,B])=>{const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
-        const ok=(x,y)=>{const i=4*(y*w+x);return d[i]===R&&d[i+1]===G&&d[i+2]===B&&d[i+3]>230};
+      pixel = canvas.evaluate("""(c,colors)=>{const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
+        const ok=(x,y)=>{const i=4*(y*w+x);return d[i+3]>230&&colors.some(([R,G,B])=>d[i]===R&&d[i+1]===G&&d[i+2]===B)};
         let best=0,out=null; for(let y=12;y<h-12;y++)for(let x=12;x<w-12;x++){if(!ok(x,y))continue;
           let r=1;while(r<=10&&ok(x-r,y)&&ok(x+r,y)&&ok(x,y-r)&&ok(x,y+r))r++;
           if(r>best){best=r;out=[x*c.clientWidth/w,y*c.clientHeight/h]}}

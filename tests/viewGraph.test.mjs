@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {canShowAll,projectGraph} from '../src/viewGraph.js'
+import {canShowAll,projectGraph,weightScale} from '../src/viewGraph.js'
 import {indexGraph} from '../src/inquiry.js'
 
 const g={nodes:['a','b','c','d'].map(id=>({id,label:id,type:'t'})),edges:[['a','b'],['c','a'],['b','c'],['b','c'],['c','d']].map(([source,target],i)=>({source,target,weight:2,row:i+2}))}
@@ -23,4 +23,17 @@ test('expansion keeps root and exposes second-hop edges; relation filter changes
   assert.deepEqual(projectGraph(g,idx,types,'a',['b']).nodes.map(n=>n.id),['a','b','c'])
   assert.equal(projectGraph(g,idx,types,null,[],'writes').links.length,1)
   assert.equal(idx.adjacent.get('b').length,2)
+})
+test('edge width follows the whole-graph weight range, not the visible subset',()=>{
+  const w=(source,target,weight)=>({source,target,weight})
+  const g={nodes:['a','b','c','d'].map(id=>({id,label:id,type:'t'})),edges:[w('a','b',1),w('a','c',31),w('c','d',4),{source:'b',target:'d'},w('b','c',0)]}
+  const s=weightScale(g),idx=indexGraph(g),types=new Map([['t','red']])
+  assert.deepEqual([s.lo,s.hi],[1,31])
+  assert.equal(s.width(1),0.7);assert.equal(s.width(31),4.5)
+  assert.ok(s.width(4)>s.width(1)&&s.width(4)<s.width(31))
+  assert.equal(s.width(undefined),1);assert.equal(s.width(0),0.6)
+  const ego=projectGraph(g,idx,types,'d')
+  assert.equal(ego.links.find(e=>e.source==='c'&&e.target==='d').value,s.width(4))
+  assert.equal(weightScale({nodes:[],edges:[{source:'a',target:'b'}]}),null)
+  assert.equal(projectGraph({...g,edges:[{source:'a',target:'b'}]},indexGraph({...g,edges:[{source:'a',target:'b'}]}),types,null).links[0].value,1)
 })

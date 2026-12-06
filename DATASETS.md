@@ -15,7 +15,7 @@ the original publications.
 
 | Key | Name | Nodes | Edges | Types and source attributes | Edge weights |
 | --- | --- | ---: | ---: | --- | --- |
-| `lesmis` | Les Miserables | 77 | 254 | All `Character`; original nodes have no attributes or community labels | Source integers, 1-31; sum 820 |
+| `lesmis` | Les Miserables | 77 | 254 | Six computed weighted Louvain communities (23/17/11/10/10/6); source nodes have no attributes or labels | Source integers, 1-31; sum 820 |
 | `karate` | Zachary's Karate Club | 34 | 78 | Source `club` attribute retained and used as type: 17 `Mr. Hi`, 17 `Officer` | Source integers, 1-7; sum 231 |
 | `davis` | Davis Southern Women | 32 | 89 | 18 `Woman` (`bipartite: 0`), 14 `Event` (`bipartite: 1`) | Unweighted; no `weight` property added |
 | `orbit` | Orbit Sessions | 16 | 22 | Existing fictional Space/Artist/Release/Label types | Unweighted |
@@ -34,9 +34,14 @@ supplies a character coappearance network and integer weights. Its reference is
 D. E. Knuth (1993), *The Stanford GraphBase: A Platform for Combinatorial
 Computing*, pp. 74-87, ACM Press. Identifiers and labels preserve NetworkX's
 spellings (for example `Valjean`, `MmeThenardier`), rather than replacing them
-with names from another dataset. `Character` and `coappearance` are semantic
-type/relation labels, not communities. No community membership is supplied or
-invented. Weights are preserved as supplied; no additional counting unit is
+with names from another dataset. The source supplies no character categories.
+Node types are therefore *computed*, not observed: `networkx_snapshot.py
+communities` runs NetworkX 3.5 `louvain_communities(weight="weight", seed=1)`
+and writes `src/datasets/lesmis-communities.js`; each group is named after its
+member with the largest weighted degree (for example `Valjean 커뮤니티`). The
+app says so in the legend. `lesmis.js` itself stays a byte-exact source
+snapshot, and `--check` verifies both files. `coappearance` remains the
+relation label. Weights are preserved as supplied; no additional counting unit is
 inferred from the generator's short docstring.
 
 ### Zachary's Karate Club
@@ -272,6 +277,17 @@ content to stdout (similarly `karate` or `davis`). Runtime and JavaScript tests
 do not depend on NetworkX. Tests pin complete snapshot digests and verify
 counts, attributes, weights, bipartition, endpoints, evidence rows, unchanged
 Orbit data, and compatibility with the existing local inquiry API.
+
+## Weighted CSV example
+
+`public/examples/weighted-nodes.csv` and `weighted-edges.csv` are a fictional
+14-node, 22-edge collaboration network (universities, an institute, a company
+and a hospital) for checking weighted import. Weights range from 0.5 to 12 and
+include non-integers; `year` and four relation types are also present. The
+canvas maps weight to line width on a square-root scale over the whole graph's
+positive range (0.7 to 4.5 px), the legend shows that range, the inspector shows
+each node's weight sum, and the neighbor list is ordered by tie weight. None of
+the names refer to real people or organizations.
 
 ## NetworkX License Notice
 

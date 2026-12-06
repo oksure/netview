@@ -33,9 +33,26 @@ def render(key):
   )
 
 
+def render_communities():
+  """Weighted Louvain (seed 1) on lesmis; each group is named after its strongest member."""
+  data = nx.les_miserables_graph()
+  groups = nx.community.louvain_communities(data, weight="weight", seed=1)
+  strength = lambda n: (-data.degree(n, weight="weight"), n)
+  groups = sorted(groups, key=lambda g: (-len(g), min(map(strength, g))))
+  rows = []
+  for g in groups:
+    lead = min(g, key=strength)
+    rows += [json.dumps([n, f"{lead} \uCEE4\uBBA4\uB2C8\uD2F0"], ensure_ascii=True, separators=(",", ":")) for n in sorted(g)]
+  return (
+    "// Computed by networkx_snapshot.py communities (NetworkX 3.5 louvain_communities, weight, seed 1).\n"
+    "// Not a source label: see DATASETS.md.\n"
+    "export default new Map([\n" + "".join(f"  {v},\n" for v in rows) + "]);\n"
+  )
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument("key", nargs="?", choices=GENERATORS)
+  parser.add_argument("key", nargs="?", choices=[*GENERATORS, "communities"])
   parser.add_argument("--check", action="store_true", help="Compare all snapshots without writing files")
   args = parser.parse_args()
   if nx.__version__ != "3.5" or hashlib.sha256(Path(social.__file__).read_bytes()).hexdigest() != SOURCE_SHA256:
@@ -50,10 +67,15 @@ def main():
         print(f"FAIL: {path.name} differs from installed NetworkX", file=sys.stderr)
         return 1
       print(f"PASS: {path.name} matches installed NetworkX 3.5")
+    path = root / "lesmis-communities.js"
+    if not path.is_file() or path.read_text(encoding="utf-8") != render_communities():
+      print(f"FAIL: {path.name} differs from installed NetworkX", file=sys.stderr)
+      return 1
+    print(f"PASS: {path.name} matches installed NetworkX 3.5")
     return 0
   if not args.key:
     parser.error("Supply a dataset key or --check")
-  print(render(args.key), end="")
+  print(render_communities() if args.key == "communities" else render(args.key), end="")
   return 0
 
 

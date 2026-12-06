@@ -15,7 +15,9 @@ export default function CommandPalette({items, nodes, onClose}) {
   const results = useMemo(() => {
     const q = normalize(query.trim())
     const match = item => !q || normalize(`${item.label} ${item.meta ?? ''} ${item.words ?? ''}`).includes(q)
-    const nodeHits = q ? nodes.filter(match).slice(0, 40) : nodes.slice(0, 6)
+    // Name matches outrank matches on type or other metadata; the sort is stable within a tier.
+    const tier = item => { const l = normalize(item.label); return l.startsWith(q) ? 0 : l.includes(q) ? 1 : 2 }
+    const nodeHits = q ? nodes.filter(match).sort((a, b) => tier(a) - tier(b)).slice(0, 40) : nodes.slice(0, 6)
     return [...items.filter(match), ...nodeHits]
   }, [items, nodes, query])
   useEffect(() => setActive(0), [query])

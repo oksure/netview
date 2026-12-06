@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import defaultGraph, { catalog } from '../src/datasets.js';
 import orbit from '../src/sample.js';
 import lesmis from '../src/datasets/lesmis.js';
+import lesmisCommunities from '../src/datasets/lesmis-communities.js';
 import karate from '../src/datasets/karate.js';
 import davis from '../src/datasets/davis.js';
 import { indexGraph, inquire } from '../src/inquiry.js';
@@ -19,7 +20,8 @@ test('catalog has stable unique keys, provenance and Les Miserables as the defau
   assert.deepEqual(catalog.map(entry => entry.key), ['lesmis', 'karate', 'davis', 'orbit', 'supply', 'citations', 'model']);
   assert.equal(defaultGraph, byKey('lesmis'));
   for (const entry of catalog) {
-    assert.deepEqual(Object.keys(entry).sort(), ['graph', 'key', 'source', 'url']);
+    assert.deepEqual(Object.keys(entry).filter(k => k !== 'typeNote').sort(), ['graph', 'key', 'source', 'url']);
+    if ('typeNote' in entry) assert.equal(entry.key, 'lesmis');
     assert.ok(entry.source.length > 0);
     const url = new URL(entry.url, 'https://example.invalid/');
     assert.equal(url.protocol, 'https:');
@@ -106,14 +108,20 @@ test('adaptation preserves all original node attributes, edge order, endpoints a
   }
 });
 
-test('Les Miserables preserves names and weights without inventing communities', () => {
+test('Les Miserables preserves names and weights; types are the computed community snapshot', () => {
   const graph = byKey('lesmis');
   assert.equal(graph.name, 'Les Mis\u00e9rables');
   for (const node of graph.nodes) {
     assert.equal(node.label, node.id);
-    assert.equal(node.type, 'Character');
+    assert.equal(node.type, lesmisCommunities.get(node.id));
+    assert.match(node.type, / \uCEE4\uBBA4\uB2C8\uD2F0$/u);
     assert.deepEqual(node.attrs, {});
   }
+  assert.equal(lesmisCommunities.size, graph.nodes.length);
+  const sizes = new Map();
+  for (const node of graph.nodes) sizes.set(node.type, (sizes.get(node.type) ?? 0) + 1);
+  assert.deepEqual([...sizes.values()].sort((a, b) => b - a), [23, 17, 11, 10, 10, 6]);
+  assert.equal(byKey('lesmis').nodes.find(node => node.id === 'Valjean').type, 'Valjean \uCEE4\uBBA4\uB2C8\uD2F0');
   assert.ok(graph.edges.every(edge => edge.relation === 'coappearance'));
   assert.equal(edgeBetween(graph, 'Valjean', 'Cosette').weight, 31);
   assert.equal(edgeBetween(graph, 'Napoleon', 'Myriel').weight, 1);

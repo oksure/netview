@@ -1,5 +1,15 @@
 import {other} from './inquiry.js'
 
+// Line width in px for a weighted edge: square-root scale over the whole graph's positive range,
+// so the same weight keeps the same width while the user moves between neighborhoods.
+export function weightScale(g){
+  let lo=Infinity,hi=-Infinity
+  for(const e of g.edges)if(typeof e.weight==='number'&&e.weight>0){lo=Math.min(lo,e.weight);hi=Math.max(hi,e.weight)}
+  if(!(hi>0))return null
+  const width=w=>typeof w!=='number'?1:w<=0?0.6:hi===lo?1.6:0.7+3.8*Math.sqrt((w-lo)/(hi-lo))
+  return {lo,hi,width}
+}
+
 export const canShowAll=g=>g.nodes.length<=500 && g.edges.length<=4000
 
 export function projectGraph(g,idx,types,focus,expanded=[],relation=''){
@@ -18,8 +28,9 @@ export function projectGraph(g,idx,types,focus,expanded=[],relation=''){
     const incident=e=>e.source===focus||e.target===focus
     edges=inside.length<=400?inside:[...inside.filter(incident),...inside.filter(e=>!incident(e))].slice(0,400)
   }
+  const scale=weightScale(g)
   return {
     nodes:nodes.map(n=>({id:n.id,label:n.label,type:n.type,color:types.get(n.type),size:4+Math.min(6,Math.sqrt(idx.adjacent.get(n.id).length)/1.6)})),
-    links:edges.map(e=>({source:e.source,target:e.target,directed:e.directed??g.directed,value:e.weight>0?Math.min(3,1+Math.log2(e.weight)/2):1}))
+    links:edges.map(e=>({source:e.source,target:e.target,directed:e.directed??g.directed,value:scale?scale.width(e.weight):1}))
   }
 }
