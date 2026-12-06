@@ -26,7 +26,7 @@ with TemporaryDirectory() as temp, sync_playwright() as pw:
   page.wait_for_timeout(3000)
   page.get_by_role("combobox",name="탐색 범위").select_option("ego")
   page.wait_for_timeout(1500)
-  page.locator(".peerRow button").first.click()
+  page.locator(".peers button").first.click()
   page.wait_for_timeout(2200)
   page.get_by_role("button",name="이전 노드").click()
   caption("2. 인용망 예제에서 연도를 지정해 질문합니다.")

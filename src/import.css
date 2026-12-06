@@ -2,16 +2,16 @@
 .importDialog{position:fixed;inset:0;z-index:90;margin:auto;width:min(680px,calc(100vw - 24px));height:fit-content;max-height:calc(100dvh - 32px);overflow:auto;padding:0;border:1px solid var(--line);border-radius:var(--r-panel);background:var(--surface);color:var(--ink);box-shadow:0 0 0 100vmax var(--scrim),0 24px 48px -12px rgb(0 0 0/.25);animation:rise 140ms var(--ease)}
 .importDialog form{padding:22px 24px 20px}
 .importDialog .importHeader{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:start;margin-bottom:18px}
-.importDialog .importHeader h2{display:flex;align-items:center;gap:9px;font-size:var(--text-xl);font-weight:700;letter-spacing:-.015em}
+.importDialog .importHeader h2{display:flex;align-items:center;gap:9px;font-size:var(--fs-xl);font-weight:700;letter-spacing:-.015em}
 .importDialog .importHeader h2 svg{box-sizing:content-box;padding:7px;border-radius:var(--r-control);background:var(--accent-soft);color:var(--accent)}
-.importDialog .importLead{grid-column:1;font-size:var(--text-md);color:var(--muted)}
+.importDialog .importLead{grid-column:1;font-size:var(--fs-md);color:var(--muted)}
 .importDialog .importHeader>button{grid-column:2;grid-row:1 / span 2;display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r-pill);color:var(--muted)}
 .importDialog .importHeader>button:hover{background:var(--surface-2);color:var(--ink)}
-.importDialog>form>label{display:block;margin-bottom:6px;font-size:var(--text-sm);font-weight:600;color:var(--ink-2)}
-.importDialog input:not([type=file]):not([type=checkbox]){width:100%;height:36px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-control);background:var(--surface);color:var(--ink);font-size:var(--text-base)}
+.importDialog>form>label{display:block;margin-bottom:6px;font-size:var(--fs-sm);font-weight:600;color:var(--ink-2)}
+.importDialog input:not([type=file]):not([type=checkbox]){width:100%;height:36px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-control);background:var(--surface);color:var(--ink);font-size:var(--fs-base)}
 .importDialog input:not([type=file]):not([type=checkbox]):focus-visible{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .importDialog .importFile{min-width:0;margin:16px 0 0;padding:0;border:0}
-.importDialog .importFile legend{padding:0;margin-bottom:6px;font-size:var(--text-sm);font-weight:600;color:var(--ink-2)}
+.importDialog .importFile legend{padding:0;margin-bottom:6px;font-size:var(--fs-sm);font-weight:600;color:var(--ink-2)}
 .dropZone{position:relative;display:flex;align-items:center;border:1px dashed var(--line-strong);border-radius:var(--r-card);background:var(--surface-2)}
 .dropZone:hover,.dropZone.dragging{border-color:var(--accent);background:var(--accent-soft)}
 .dropZone.filled{border-style:solid;background:var(--surface)}
@@ -19,26 +19,26 @@
 .dropLabel{display:flex;align-items:center;gap:12px;flex:1;min-width:0;padding:14px 16px;cursor:pointer;color:var(--muted)}
 .dropZone.filled .dropLabel svg{color:var(--success)}
 .dropLabel>span{display:flex;flex-direction:column;gap:3px;min-width:0}
-.dropLabel strong{color:var(--ink);font-size:var(--text-md);font-weight:600;overflow-wrap:anywhere}
-.dropLabel small{font-size:var(--text-sm);color:var(--muted)}
+.dropLabel strong{color:var(--ink);font-size:var(--fs-md);font-weight:600;overflow-wrap:anywhere}
+.dropLabel small{font-size:var(--fs-sm);color:var(--muted)}
 .dropClear{display:grid;place-items:center;width:32px;height:32px;margin-right:8px;border-radius:var(--r-pill);color:var(--muted);flex:none}
 .dropClear:hover{background:var(--surface-3);color:var(--ink)}
 .importDialog .importMappings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px;margin-top:10px}
-.importDialog .importMappings label{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:var(--text-sm);font-weight:600;color:var(--ink-2)}
-.importDialog select{width:100%;height:34px;padding:0 10px;border:1px solid var(--line-strong);border-radius:var(--r-control);background:var(--surface);color:var(--ink);font-size:var(--text-md);font-weight:400}
-.importDialog .importCount,.importDialog .importLimits{margin-top:8px;font-size:var(--text-sm);color:var(--muted)}
+.importDialog .importMappings label{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:var(--fs-sm);font-weight:600;color:var(--ink-2)}
+.importDialog select{width:100%;height:34px;padding:0 10px;border:1px solid var(--line-strong);border-radius:var(--r-control);background:var(--surface);color:var(--ink);font-size:var(--fs-md);font-weight:400}
+.importDialog .importCount,.importDialog .importLimits{margin-top:8px;font-size:var(--fs-sm);color:var(--muted)}
 .importDialog .importPreview{max-width:100%;overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:var(--r-control)}
-.importDialog .importPreview table{min-width:100%;width:max-content;max-width:1100px;border-collapse:collapse;font-size:var(--text-sm)}
+.importDialog .importPreview table{min-width:100%;width:max-content;max-width:1100px;border-collapse:collapse;font-size:var(--fs-sm)}
 .importDialog .importPreview caption{padding:7px 10px;text-align:left;color:var(--muted);background:var(--surface-2);border-bottom:1px solid var(--line)}
 .importDialog .importPreview :is(th,td){max-width:180px;padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}
 .importDialog .importPreview thead th{font-weight:600;color:var(--ink-2)}
 .importDialog .importPreview tbody th{font-family:var(--font-mono);font-weight:500;color:var(--muted)}
 .importDialog .importPreview small{display:block;font-weight:400;color:var(--muted);font-family:var(--font-mono)}
-.importDialog .importDirected{display:flex;align-items:center;gap:8px;margin:16px 0 0;font-size:var(--text-md);color:var(--ink-2)}
+.importDialog .importDirected{display:flex;align-items:center;gap:8px;margin:16px 0 0;font-size:var(--fs-md);color:var(--ink-2)}
 .importDialog input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent)}
-.importDialog .importErrors{margin:10px 0 0;padding:8px 10px 8px 28px;border:1px solid var(--danger-line);border-radius:var(--r-control);background:var(--danger-soft);color:var(--danger);font-size:var(--text-sm);overflow-wrap:anywhere}
+.importDialog .importErrors{margin:10px 0 0;padding:8px 10px 8px 28px;border:1px solid var(--danger-line);border-radius:var(--r-control);background:var(--danger-soft);color:var(--danger);font-size:var(--fs-sm);overflow-wrap:anywhere}
 .importDialog .importActions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin:20px -24px -20px;padding:14px 24px;border-top:1px solid var(--line);background:var(--surface-2)}
-.importDialog .importActions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:var(--control-h);padding:0 16px;border:1px solid var(--line-strong);border-radius:var(--r-pill);background:var(--surface);font-size:var(--text-md);font-weight:500;line-height:1}
+.importDialog .importActions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:var(--control-h);padding:0 16px;border:1px solid var(--line-strong);border-radius:var(--r-pill);background:var(--surface);font-size:var(--fs-md);font-weight:500;line-height:1}
 .importDialog .importActions button:hover:not(:disabled){background:var(--surface-3)}
 .importDialog .importActions button[type=submit]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .importDialog .importActions button[type=submit]:hover:not(:disabled){background:var(--accent-hover)}
