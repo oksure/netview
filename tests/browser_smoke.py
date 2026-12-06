@@ -19,7 +19,8 @@ with sync_playwright() as p:
     expect(page.get_by_test_id("focus")).to_have_text("Valjean")
     catalog = page.get_by_role("combobox",name="데이터셋 선택")
     expect(catalog).to_have_value("lesmis")
-    expect(page.locator(".legend")).to_contain_text("77 nodes · 254 edges")
+    expect(page.locator(".legend")).to_contain_text("77개 노드, 254개 엣지")
+    rgb = page.evaluate("[...getComputedStyle(document.querySelector('.legend .swatch')).backgroundColor.matchAll(/\\d+/g)].slice(0,3).map(Number)")
     canvas = page.locator("canvas").first
     expect(canvas).to_be_visible()
     page.wait_for_function("""() => {const c=document.querySelector('canvas'); if(!c?.width) return false;
@@ -27,12 +28,12 @@ with sync_playwright() as p:
       let n=0; for(let i=0;i<a.length;i+=4) if(a[i+3]>180 && a[i+1]-a[i]>20 && ++n>50)return true; return false}""")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     # Count distinct foreground runs, rather than accepting one node at a canvas edge.
-    page.wait_for_function("""() => {const c=document.querySelector('canvas'), w=c.width,h=c.height;
+    page.wait_for_function("""([R,G,B]) => {const c=document.querySelector('canvas'), w=c.width,h=c.height;
       const d=c.getContext('2d').getImageData(0,0,w,h).data; let runs=0;
       for(let y=0;y<h;y+=3){let last=false;for(let x=0;x<w;x++){
-        const i=4*(y*w+x), dot=d[i]===55 && d[i+1]===140 && d[i+2]===120 && d[i+3]>220;
+        const i=4*(y*w+x), dot=d[i]===R && d[i+1]===G && d[i+2]===B && d[i+3]>220;
         if(dot&&!last)runs++;last=dot;
-      }}return runs>24}""", timeout=2000)
+      }}return runs>24}""", arg=rgb, timeout=2000)
     if args.shots:
       args.shots.mkdir(exist_ok=True, parents=True)
       page.screenshot(path=str(args.shots / ("mobile.png" if mobile else "desktop.png")))
@@ -57,12 +58,12 @@ with sync_playwright() as p:
       # A real pointer drag (not the toolbar) should pin the node it lands on.
       page.mouse.move(0,0)
       page.wait_for_timeout(500)
-      pixel = canvas.evaluate("""c=>{const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
-        const ok=(x,y)=>{const i=4*(y*w+x);return d[i]===55&&d[i+1]===140&&d[i+2]===120&&d[i+3]>230};
+      pixel = canvas.evaluate("""(c,[R,G,B])=>{const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
+        const ok=(x,y)=>{const i=4*(y*w+x);return d[i]===R&&d[i+1]===G&&d[i+2]===B&&d[i+3]>230};
         let best=0,out=null; for(let y=12;y<h-12;y++)for(let x=12;x<w-12;x++){if(!ok(x,y))continue;
           let r=1;while(r<=10&&ok(x-r,y)&&ok(x+r,y)&&ok(x,y-r)&&ok(x,y+r))r++;
           if(r>best){best=r;out=[x*c.clientWidth/w,y*c.clientHeight/h]}}
-        return out}""")
+        return out}""", rgb)
       assert pixel, "no visible node to drag"
       box=canvas.bounding_box()
       x,y=box["x"]+pixel[0],box["y"]+pixel[1]
@@ -79,9 +80,9 @@ with sync_playwright() as p:
     page.get_by_role("button",name="화면 맞춤").click()
     page.get_by_role("button",name="노드 이름 표시").click()
     catalog.select_option("karate")
-    expect(page.locator(".legend")).to_contain_text("34 nodes · 78 edges")
+    expect(page.locator(".legend")).to_contain_text("34개 노드, 78개 엣지")
     catalog.select_option("davis")
-    expect(page.locator(".legend")).to_contain_text("32 nodes · 89 edges")
+    expect(page.locator(".legend")).to_contain_text("32개 노드, 89개 엣지")
     mode.select_option("columns")
     expect(mode).to_have_value("columns")
     expect(page.locator(".legend")).to_contain_text("Event")

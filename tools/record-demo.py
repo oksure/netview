@@ -50,7 +50,7 @@ with TemporaryDirectory() as temp, sync_playwright() as pw:
   page.get_by_role("button",name="두 기업 비교").click()
   caption("4. 합성 공급망에서 두 기업의 직접 공급처와 공통 공급처를 구분합니다.")
   page.wait_for_timeout(3000)
-  page.get_by_role("button",name="≤ 2 hops").click()
+  page.get_by_role("button",name="2단계 이내").click()
   caption("두 단계까지 넓히면 간접 경로로 이어진 Forge Metals가 나타납니다.")
   expect(page.locator(".compare-view")).to_contain_text("Forge Metals")
   page.wait_for_timeout(3500)

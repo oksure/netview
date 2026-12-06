@@ -1,4 +1,4 @@
-# NetView Lab
+# NetView
 
 Development edition of NetView. Open two CSV files in the browser, focus a node, follow its connections and ask a question about the selection.
 
@@ -35,3 +35,7 @@ Use Node 22.12+ or 24, npm and Wrangler 4. Run `npm ci`, `npm test`, and `npm ru
 The renderer derives from NetView's `ForceGraphCanvas.tsx` at commit `1320d14`. No database client, login flow, credential files or git history from that application are required or included.
 
 For a deployed QA run, install Python Playwright and Edge; run `python3 tests/browser_smoke.py URL`. Add `--ai` to reserve one inference and check a real answer against a parallel-edge fixture. The test never uses real user data.
+
+Keyboard: `Ctrl K` or `⌘K` opens search and commands, `/` focuses the node list, `F` fits the graph, `L` toggles labels, `P` pins the selected node and `[` goes back. The interface follows the system light or dark setting until a theme is chosen in the header.
+
+Fonts are bundled from npm and served from the same origin: Pretendard 1.3.9 and JetBrains Mono 5.3.0, both under the SIL Open Font License 1.1.

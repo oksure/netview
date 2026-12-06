@@ -24,11 +24,11 @@ export function inquire(idx,id,op,yearFilter){
     !['peer','edge'].includes(yearFilter.target) || !Object.hasOwn(yearOperators,yearFilter.operator) ||
     typeof yearFilter.year!=='number' || readYear(yearFilter.year)===null ||
     !['neighbors','incoming','outgoing'].includes(op)))throw Error('지원하지 않는 연도 조건입니다.')
-  if(op==='attributes') return {title:n.label+' · 속성',body:[['ID',id],['유형',n.type],...Object.entries(n.attrs||{})].map(([k,v])=>k+': '+v).join(' / '),refs:Number.isInteger(n.row)?[(n.rowSource==='edges'?'엣지 CSV #':'노드 CSV #')+n.row]:[]}
+  if(op==='attributes') return {title:n.label+' 속성',body:[['ID',id],['유형',n.type],...Object.entries(n.attrs||{})].map(([k,v])=>k+': '+v).join(' / '),refs:Number.isInteger(n.row)?[(n.rowSource==='edges'?'엣지 CSV #':'노드 CSV #')+n.row]:[]}
   if(op==='unsupported')return {title:'이 질문은 아직 계산할 수 없습니다.',body:'직접 연결, 연결 방향, 관계 유형, 두 단계 이웃 또는 현재 노드 속성에 대해 질문해 주세요.',refs:[]}
   const directional=['incoming','outgoing'].includes(op)
   const ignored=directional?edges.filter(e=>!(e.directed??idx.directed)).length:0
-  const directionNote=ignored?' · 이 노드의 무방향 연결 '+ignored+'개는 방향 집계에서 제외했습니다.':''
+  const directionNote=ignored?'\n이 노드의 무방향 연결 '+ignored+'개는 방향 집계에서 제외했습니다.':''
   if(directional && !idx.hasDirection)return {title:'방향이 없는 데이터입니다.',body:'들어오는 연결과 나가는 연결을 나눌 수 없습니다.'+directionNote,refs:[]}
   if(op==='twohop'){
     const direct=new Set([id,...edges.map(e=>other(e,id))]), found=new Map()
@@ -38,7 +38,7 @@ export function inquire(idx,id,op,yearFilter){
       if(!direct.has(to)&&!found.has(to))found.set(to,[row,e.row])
     }
     const paths=[...found.values()].slice(0,12)
-    return {title:'정확히 두 단계 거리 · '+found.size+'개 노드',body:'방향을 구분하지 않은 최단 거리 기준. '+[...found.keys()].slice(0,20).map(k=>idx.nodes.get(k).label).join(', '),refs:paths.map(path=>'엣지 #'+path.join(' → #')),rowIds:[...new Set(paths.flat())]}
+    return {title:'정확히 두 단계 거리: '+found.size+'개 노드',body:'방향을 구분하지 않은 최단 거리 기준. '+[...found.keys()].slice(0,20).map(k=>idx.nodes.get(k).label).join(', '),refs:paths.map(path=>'엣지 #'+path.join(' → #')),rowIds:[...new Set(paths.flat())]}
   }
   if(!['neighbors','incoming','outgoing','relations'].includes(op))throw Error('지원하지 않는 분석 명령입니다.')
   let selected=edges.filter(e=>!directional || (e.directed??idx.directed) && (op==='incoming'?e.target===id:e.source===id))
@@ -58,8 +58,8 @@ export function inquire(idx,id,op,yearFilter){
   for(const e of selected){const key=e.relation||'유형 미지정';counts.set(key,(counts.get(key)||0)+1)}
   const evidence=selected.slice(0,16)
   const peerRefs=yearFilter?.target==='peer'?[...new Set(evidence.map(e=>other(e,id)))].map(k=>idx.nodes.get(k)).filter(n=>Number.isInteger(n.row)).map(n=>'노드 CSV #'+n.row):[]
-  const qualifier=yearFilter?' · '+(yearFilter.target==='peer'?'상대 노드':'엣지')+' 연도 '+yearSymbols[yearFilter.operator]+' '+yearFilter.year:''
-  const body=op==='relations'?[...counts].slice(0,30).map(([k,v])=>k+' '+v+'건').join(' · '):peers.slice(0,25).map(k=>idx.nodes.get(k).label).join(', ')||'다른 노드 없음'
-  return {title:(op==='relations'?'관계 유형 '+counts.size+'종':({neighbors:'직접 연결',incoming:'들어오는 연결',outgoing:'나가는 연결'}[op])+' · 이웃 '+peers.length+'개 / 엣지 '+selected.length+'개')+qualifier,
-    body:body+(unknown?' · 연도 미상 또는 유효하지 않은 연결 '+unknown+'개 제외':'')+directionNote,refs:[...evidence.map(e=>'엣지 #'+e.row),...peerRefs],rowIds:evidence.map(e=>e.row)}
+  const qualifier=yearFilter?', '+(yearFilter.target==='peer'?'상대 노드':'엣지')+' 연도 '+yearSymbols[yearFilter.operator]+' '+yearFilter.year:''
+  const body=op==='relations'?[...counts].slice(0,30).map(([k,v])=>k+' '+v+'건').join(', '):peers.slice(0,25).map(k=>idx.nodes.get(k).label).join(', ')||'다른 노드 없음'
+  return {title:(op==='relations'?'관계 유형 '+counts.size+'종':({neighbors:'직접 연결',incoming:'들어오는 연결',outgoing:'나가는 연결'}[op])+': 이웃 '+peers.length+'개 / 엣지 '+selected.length+'개')+qualifier,
+    body:body+(unknown?'\n연도 미상 또는 유효하지 않은 연결 '+unknown+'개 제외':'')+directionNote,refs:[...evidence.map(e=>'엣지 #'+e.row),...peerRefs],rowIds:evidence.map(e=>e.row)}
 }

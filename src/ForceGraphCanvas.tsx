@@ -62,7 +62,23 @@ export interface Props {
   /** Mount-only replay; the owning workspace key is the reset boundary. */
   initialLayout?: unknown;
   layoutRef?: React.MutableRefObject<(() => LayoutSnapshot) | null>;
+  /** Theme colours resolved from CSS tokens; node colour comes from the node type. */
+  palette?: GraphPalette;
 }
+
+export interface GraphPalette {
+  typeColor: (type: string) => string | undefined;
+  link: string; linkDim: string; linkActive: string;
+  label: string; labelDim: string; halo: string;
+  selected: string; hover: string; pin: string; font: string;
+}
+
+const DEFAULT_PALETTE: GraphPalette = {
+  typeColor: () => undefined,
+  link: "rgba(71,84,103,0.28)", linkDim: "rgba(71,84,103,0.07)", linkActive: "#2851d6",
+  label: "#1d2939", labelDim: "rgba(29,41,57,0.22)", halo: "#f8f9fb",
+  selected: "#0e1420", hover: "#ffffff", pin: "#c2410c", font: "sans-serif",
+};
 
 const GROUP_COLORS = [
   "#60a5fa", "#34d399", "#f87171", "#fbbf24", "#a78bfa",
@@ -98,6 +114,7 @@ export default function ForceGraphCanvas({
   onPinsChange,
   initialLayout,
   layoutRef,
+  palette = DEFAULT_PALETTE,
 }: Props) {
   const [restoredLayout] = useState(() => normalizeLayoutSnapshot(initialLayout));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -301,10 +318,10 @@ export default function ForceGraphCanvas({
     const priority = new Set(highlightNodeIds);
     if (selectedNodeId) priority.add(selectedNodeId);
     if (hoverNodeId) priority.add(hoverNodeId);
-    ctx.font = `${11 / Math.max(scale, 0.01)}px Inter, sans-serif`;
+    ctx.font = `${11 / Math.max(scale, 0.01)}px ${palette.font}`;
     labelIdsRef.current = visibleLabelIds(filteredData.nodes, scale,
       (node: GraphNode) => ctx.measureText(labelText(node)).width * scale, priority);
-  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims, camera]);
+  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims, camera, palette]);
 
   const fitGeometry = useCallback(() => {
     fgRef.current?.zoomToFit?.(0, Math.min(60, dims.width * 0.12, dims.height * 0.12));
@@ -330,7 +347,7 @@ export default function ForceGraphCanvas({
   const nodeCanvasObject = useCallback(
     (node: GraphNode, ctx: CanvasRenderingContext2D, globalScale: number) => {
       const label = labelText(node);
-      const color = node.color as string | undefined ?? GROUP_COLORS[(node.group ?? 0) % GROUP_COLORS.length];
+      const color = palette.typeColor(String(node.type ?? "")) ?? node.color as string | undefined ?? GROUP_COLORS[(node.group ?? 0) % GROUP_COLORS.length];
       const isSearchHighlighted = node.id === selectedNodeId || highlightNodeIds?.has(node.id);
       const x = node.x ?? 0;
       const y = node.y ?? 0;
@@ -351,13 +368,13 @@ export default function ForceGraphCanvas({
       ctx.fill();
 
       if (isSearchHighlighted) {
-        ctx.strokeStyle = "#173f38";
+        ctx.strokeStyle = palette.selected;
         ctx.lineWidth = 2;
         ctx.stroke();
       }
 
       if (node.id === hoverNodeId) {
-        ctx.strokeStyle = "#ffffff";
+        ctx.strokeStyle = palette.hover;
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
@@ -365,7 +382,7 @@ export default function ForceGraphCanvas({
       if (store.pins.has(node.id)) {
         ctx.beginPath();
         ctx.arc(x, y, r + 3 / globalScale, 0, 2 * Math.PI);
-        ctx.strokeStyle = "#a34f30";
+        ctx.strokeStyle = palette.pin;
         ctx.lineWidth = 1.5 / globalScale;
         ctx.setLineDash([2 / globalScale, 2 / globalScale]);
         ctx.stroke();
@@ -374,30 +391,30 @@ export default function ForceGraphCanvas({
 
       if (showLabels && labelIdsRef.current.has(node.id)) {
         const fontSize = 11 / Math.max(globalScale, 0.01);
-        ctx.font = `${fontSize}px Inter, sans-serif`;
+        ctx.font = `${fontSize}px ${palette.font}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
         ctx.lineWidth = 3 / globalScale;
-        ctx.strokeStyle = "#f7faf8";
+        ctx.strokeStyle = palette.halo;
         ctx.strokeText(label, x, y + r + 3 / globalScale);
-        ctx.fillStyle = isDimmed ? "rgba(46,68,64,0.2)" : "#233e38";
+        ctx.fillStyle = isDimmed ? palette.labelDim : palette.label;
         ctx.fillText(label, x, y + r + 3 / globalScale);
       }
 
       ctx.globalAlpha = 1;
     },
-    [highlightNodeIds, hoverNeighbors, hoverNodeId, showLabels, selectedNodeId, labelText, store]
+    [highlightNodeIds, hoverNeighbors, hoverNodeId, showLabels, selectedNodeId, labelText, store, palette]
   );
 
   const linkColor = useCallback(
     (link: GraphLink) => {
-      if (!hoverNeighbors || !hoverNodeId) return "rgba(99,126,117,0.32)";
+      if (!hoverNeighbors || !hoverNodeId) return palette.link;
       const src = getNodeId(link.source as GraphNode | string);
       const tgt = getNodeId(link.target as GraphNode | string);
       const isConnected = (src === hoverNodeId || tgt === hoverNodeId);
-      return isConnected ? "#378c78" : "rgba(51,65,85,0.07)";
+      return isConnected ? palette.linkActive : palette.linkDim;
     },
-    [hoverNeighbors, hoverNodeId]
+    [hoverNeighbors, hoverNodeId, palette]
   );
 
   const linkWidth = useCallback(

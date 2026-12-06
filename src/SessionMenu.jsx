@@ -45,7 +45,7 @@ export default function SessionMenu({graph, getView, onRestore}) {
         recipe: '이 파일에는 그래프가 없습니다. 그래프 제외 파일 열기에서 열어 주세요.',
       };
       if (alive.current) { setError(true); setMessage(error instanceof RecipeError && recipeMessages[error.code]
-        ? recipeMessages[error.code] : '작업을 완료하지 못했습니다. 파일 형식·크기 또는 브라우저 저장 공간을 확인해 주세요.'); }
+        ? recipeMessages[error.code] : '작업을 완료하지 못했습니다. 파일 형식과 크기 또는 브라우저 저장 공간을 확인해 주세요.'); }
     } finally {
       locked.current = false;
       if (alive.current) setBusy(false);
@@ -75,7 +75,7 @@ export default function SessionMenu({graph, getView, onRestore}) {
       </div>
       <details className="sessionRecipe" onToggle={event => { if (!event.currentTarget.open) setRecipeConsent(false); }}>
         <summary>그래프 제외 리플레이</summary>
-        <p id={`${id}-privacy`}>원본 행·질문·답변·배치는 제외됩니다. 노드 ID와 경로는 남으며, ID 자체가 이름이나 라벨일 수 있습니다. 전체 리플레이의 라벨·질문·답변·배치도 민감할 수 있습니다.</p>
+        <p id={`${id}-privacy`}>원본 행, 질문, 답변, 배치는 제외됩니다. 노드 ID와 경로는 남으며, ID 자체가 이름이나 라벨일 수 있습니다. 전체 리플레이의 라벨, 질문, 답변, 배치도 민감할 수 있습니다.</p>
         <label className="sessionConsent"><input type="checkbox" checked={recipeConsent} disabled={busy}
           aria-describedby={`${id}-privacy`} onChange={event => setRecipeConsent(event.target.checked)}/>노드 ID와 경로 포함에 동의</label>
         <div className="sessionCommands">
@@ -98,7 +98,7 @@ export default function SessionMenu({graph, getView, onRestore}) {
         <button type="button" disabled={busy} onClick={() => run(() => downloadText(graphCsv(graph, 'nodes'), 'network-nodes.csv', 'text/csv;charset=utf-8'), '노드 CSV를 내보냈습니다.')}><Table2 size={16}/>노드 CSV</button>
         <button type="button" disabled={busy} onClick={() => run(() => downloadText(graphCsv(graph, 'edges'), 'network-edges.csv', 'text/csv;charset=utf-8'), '엣지 CSV를 내보냈습니다.')}><Table2 size={16}/>엣지 CSV</button>
       </div>
-      <div className="sessionStatus" role={error ? 'alert' : 'status'} aria-live="polite">{busy ? '처리 중...' : message}</div>
+      <div className="sessionStatus" role={error ? 'alert' : 'status'} aria-live="polite">{busy ? '처리 중…' : message}</div>
     </section>}
   </div>;
 }

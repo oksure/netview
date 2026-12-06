@@ -1,20 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeftRight, ArrowRight, GitCompareArrows, MoveHorizontal } from 'lucide-react';
+import { ArrowLeftRight, ArrowRight, MoveHorizontal } from 'lucide-react';
 import { compareNeighborhoods } from './compare.js';
 import './compare.css';
 
 function Evidence({ paths, side, center, nodes, directed, onSelect }) {
   const Arrow = directed ? ArrowRight : MoveHorizontal;
   return <div className="compare-evidence">
-    <h4>{side} · {nodes.get(center).label}</h4>
+    <h4>{side}: {nodes.get(center).label}</h4>
     <ol>{paths.map((path, index) => <li key={index}>
       <div className="compare-route">{path.nodes.map((id, step) => <React.Fragment key={id}>
-        {step > 0 && <Arrow size={13} aria-label={directed ? 'to' : 'linked to'} />}
+        {step > 0 && <Arrow size={13} aria-label={directed ? '방향' : '연결'} />}
         <button type="button" disabled={!onSelect} onClick={() => onSelect?.(id)}>{nodes.get(id).label}</button>
       </React.Fragment>)}</div>
       <ul className="compare-records">{path.edges.map((edge, step) => <li key={step}>
         <span className="compare-row">엣지 #{edge.row ?? '?'}</span>{' '}
-        <span>{nodes.get(edge.source).label} {directed ? '→' : '↔'} {nodes.get(edge.target).label} · {edge.relation || '연결'}</span>
+        <span>{nodes.get(edge.source).label} {directed ? '→' : '↔'} {nodes.get(edge.target).label} ({edge.relation || '연결'})</span>
         {edge.attrs?.source && <small>{edge.attrs.source}{edge.attrs.source_record ? ` / ${edge.attrs.source_record}` : ''}</small>}
       </li>)}</ul>
     </li>)}</ol>
@@ -29,13 +29,13 @@ function Comparison({ g, onSelect }) {
   const nodes = useMemo(() => new Map(g.nodes.map(node => [node.id, node])), [g]);
   const result = useMemo(() => compareNeighborhoods(g, a, b, { direction, hops }), [g, a, b, direction, hops]);
   const groups = [
-    ['aOnly', 'A only', 'A'], ['common', 'Common', 'A ∩ B'], ['bOnly', 'B only', 'B'],
+    ['aOnly', 'A만', 'A'], ['common', '공통', 'A ∩ B'], ['bOnly', 'B만', 'B'],
   ];
   const total = Object.values(result.groups).reduce((sum, group) => sum + group.length, 0);
   const synthetic = g.nodes.every(node => node.attrs?.synthetic === true);
   return <section className="compare-view" aria-label="두 노드 비교">
-    <div className="compare-heading"><div><span className="compare-kicker"><GitCompareArrows size={15} /> BICENTRIC</span><h2>두 노드 비교</h2></div>
-      {synthetic && <span className="compare-synthetic">합성 데이터 · 실제 관측 자료 아님</span>}
+    <div className="compare-heading"><h2>두 노드 비교</h2>
+      {synthetic && <span className="compare-synthetic">합성 데이터, 실제 관측 자료 아님</span>}
     </div>
     <div className="compare-controls">
       <label><span>A</span><select aria-label="노드 A" value={a} onChange={event => setA(event.target.value)}>
@@ -46,28 +46,28 @@ function Comparison({ g, onSelect }) {
         {g.nodes.map(node => <option key={node.id} value={node.id} disabled={node.id === a}>{node.label}</option>)}
       </select></label>
       <label className="compare-direction"><span>방향</span><select aria-label="비교 방향" value={g.directed ? direction : 'undirected'} disabled={!g.directed} onChange={event => setDirection(event.target.value)}>
-        {g.directed ? <><option value="upstream">Upstream · 들어오는 연결</option><option value="downstream">Downstream · 나가는 연결</option></> : <option value="undirected">무방향 연결</option>}
+        {g.directed ? <><option value="upstream">상류: 들어오는 연결</option><option value="downstream">하류: 나가는 연결</option></> : <option value="undirected">무방향 연결</option>}
       </select></label>
       <div className="compare-depth" role="group" aria-label="경로 범위">
-        <button type="button" aria-pressed={hops === 1} onClick={() => setHops(1)}>1 hop</button>
-        <button type="button" aria-pressed={hops === 2} onClick={() => setHops(2)}>≤ 2 hops</button>
+        <button type="button" aria-pressed={hops === 1} onClick={() => setHops(1)}>1단계</button>
+        <button type="button" aria-pressed={hops === 2} onClick={() => setHops(2)}>2단계 이내</button>
       </div>
     </div>
-    <div className="compare-scope"><span>{g.directed ? (direction === 'upstream' ? '연결 방향: 이웃 → A/B' : '연결 방향: A/B → 이웃') : '방향 없는 연결'}</span><span>시작 노드 A/B 제외 · {hops === 1 ? '직접 연결' : '1단계와 2단계 경로'}</span></div>
-    <p className="compare-status" role="status">A only {result.groups.aOnly.length} · Common {result.groups.common.length} · B only {result.groups.bOnly.length} · {total}개 노드</p>
+    <div className="compare-scope"><span>{g.directed ? (direction === 'upstream' ? '연결 방향: 이웃 → A/B' : '연결 방향: A/B → 이웃') : '방향 없는 연결'}</span><span>시작 노드 A/B 제외, {hops === 1 ? '직접 연결' : '1단계와 2단계 경로'}</span></div>
+    <p className="compare-status" role="status">A만 {result.groups.aOnly.length}, 공통 {result.groups.common.length}, B만 {result.groups.bOnly.length}, {total}개 노드</p>
     <div className="compare-lanes">{groups.map(([key, title, badge]) => <section key={key} className={`compare-lane compare-${key}`} aria-label={title}>
       <div className="compare-lane-heading"><span className="compare-membership">{badge}</span><h3>{title}</h3><b>{result.groups[key].length}</b></div>
       <ul className="compare-node-list">{result.groups[key].map(({ node, aPaths, bPaths }) => <li className="compare-node" key={node.id}>
         <div className="compare-node-heading"><button type="button" disabled={!onSelect} onClick={() => onSelect?.(node.id)}>{node.label}</button><span>{node.type}</span></div>
-        <div className="compare-distances">{[['A', aPaths], ['B', bPaths]].filter(([, paths]) => paths.length).map(([side, paths]) => <span key={side}>{side} · {Math.min(...paths.map(path => path.edges.length))} hop</span>)}</div>
-        <details><summary>관측 경로 · {aPaths.length + bPaths.length}개</summary>
+        <div className="compare-distances">{[['A', aPaths], ['B', bPaths]].filter(([, paths]) => paths.length).map(([side, paths]) => <span key={side}>{side}: {Math.min(...paths.map(path => path.edges.length))}단계</span>)}</div>
+        <details><summary>관측 경로 {aPaths.length + bPaths.length}개</summary>
           {aPaths.length > 0 && <Evidence paths={aPaths} side="A" center={a} nodes={nodes} directed={g.directed} onSelect={onSelect} />}
           {bPaths.length > 0 && <Evidence paths={bPaths} side="B" center={b} nodes={nodes} directed={g.directed} onSelect={onSelect} />}
         </details>
       </li>)}</ul>
       {!result.groups[key].length && <p className="compare-empty">해당 노드 없음</p>}
     </section>)}</div>
-    <p className="compare-footnote">분류는 현재 데이터와 선택한 경로 범위에 한정됩니다. ‘only’는 실제 공급망의 독점 관계나 위험도를 뜻하지 않습니다. 엣지 번호는 헤더를 포함한 레코드 번호입니다.</p>
+    <p className="compare-footnote">분류는 현재 데이터와 선택한 경로 범위에 한정됩니다. ‘A만’, ‘B만’은 실제 공급망의 독점 관계나 위험도를 뜻하지 않습니다. 엣지 번호는 헤더를 포함한 레코드 번호입니다.</p>
   </section>;
 }
 

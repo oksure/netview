@@ -1,58 +1,49 @@
-.importDialog .importHeader {
-  height: auto;
-  padding: 0 0 16px;
-  gap: 12px;
-  background: transparent;
-}
-.importDialog .importHeader h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 20px;
-}
-.importDialog .importHeader button {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-}
-.importDialog input:not([type=file]):not([type=checkbox]) {
-  width: 100%;
-  padding: 7px 9px;
-  border: 1px solid #b8c9be;
-  border-radius: 4px;
-  background: white;
-}
-.importDialog .importFile {
-  min-width: 0;
-  margin: 18px 0;
-  padding: 10px 12px 12px;
-  border: 1px solid #cdd8d1;
-}
-.importDialog .importFile legend { padding: 0 5px; font-weight: 600; }
-.importDialog .importFile input[type=file] { width: calc(100% - 45px); }
-.importDialog .importFile > button { margin-left: 7px; vertical-align: middle; }
-.importDialog .importMappings {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0 12px;
-}
-.importDialog .importMappings label { min-width: 0; font-size: 12px; }
-.importDialog .importMappings select { display: block; width: 100%; margin-top: 4px; }
-.importDialog .importCount, .importDialog .importLimits { margin-top: 8px; font-size: 12px; color: #61736d; }
-.importDialog .importPreview { max-width: 100%; overflow: auto; margin-top: 8px; }
-.importDialog .importPreview table { min-width: 100%; width: max-content; max-width: 1100px; font-size: 12px; }
-.importDialog .importPreview caption { padding: 4px 0; text-align: left; color: #61736d; }
-.importDialog .importPreview th, .importDialog .importPreview td { max-width: 180px; vertical-align: top; white-space: pre-wrap; }
-.importDialog .importPreview small { display: block; font-weight: 400; }
-.importDialog .importDirected { display: flex; align-items: center; gap: 7px; margin: 16px 0; }
-.importDialog .importErrors { color: #a03232; padding-left: 20px; overflow-wrap: anywhere; }
-.importDialog .importActions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
-.importDialog .importActions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px; }
-@media (max-width: 520px) {
-  dialog.importDialog { padding: 16px; }
-  .importDialog .importMappings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* CSV import dialog. Tokens only; square corners. */
+.importDialog{position:fixed;inset:0;z-index:90;margin:auto;width:min(680px,calc(100vw - 24px));height:fit-content;max-height:calc(100dvh - 32px);overflow:auto;padding:0;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);box-shadow:0 0 0 100vmax var(--scrim),var(--shadow-pop);animation:rise 140ms var(--ease)}
+.importDialog form{padding:22px 24px 20px}
+.importDialog .importHeader{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:start;margin-bottom:18px}
+.importDialog .importHeader h2{display:flex;align-items:center;gap:9px;font-size:var(--text-xl);font-weight:700;letter-spacing:-.015em}
+.importDialog .importHeader h2 svg{color:var(--accent)}
+.importDialog .importLead{grid-column:1;font-size:var(--text-md);color:var(--muted)}
+.importDialog .importHeader>button{grid-column:2;grid-row:1 / span 2;display:grid;place-items:center;width:32px;height:32px;color:var(--muted)}
+.importDialog .importHeader>button:hover{background:var(--surface-2);color:var(--ink)}
+.importDialog>form>label{display:block;margin-bottom:6px;font-size:var(--text-sm);font-weight:600;color:var(--ink-2)}
+.importDialog input:not([type=file]):not([type=checkbox]){width:100%;height:36px;padding:0 10px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font-size:var(--text-base)}
+.importDialog input:not([type=file]):not([type=checkbox]):focus-visible{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.importDialog .importFile{min-width:0;margin:16px 0 0;padding:0;border:0}
+.importDialog .importFile legend{padding:0;margin-bottom:6px;font-size:var(--text-sm);font-weight:600;color:var(--ink-2)}
+.dropZone{position:relative;display:flex;align-items:center;border:1px dashed var(--line-strong);background:var(--surface-2)}
+.dropZone:hover,.dropZone.dragging{border-color:var(--accent);background:var(--accent-soft)}
+.dropZone.filled{border-style:solid;background:var(--surface)}
+.dropZone:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+.dropLabel{display:flex;align-items:center;gap:12px;flex:1;min-width:0;padding:14px 16px;cursor:pointer;color:var(--muted)}
+.dropZone.filled .dropLabel svg{color:var(--success)}
+.dropLabel>span{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dropLabel strong{color:var(--ink);font-size:var(--text-md);font-weight:600;overflow-wrap:anywhere}
+.dropLabel small{font-size:var(--text-sm);color:var(--muted)}
+.dropClear{display:grid;place-items:center;width:32px;height:32px;margin-right:8px;color:var(--muted);flex:none}
+.dropClear:hover{background:var(--surface-3);color:var(--ink)}
+.importDialog .importMappings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px;margin-top:10px}
+.importDialog .importMappings label{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:var(--text-sm);font-weight:600;color:var(--ink-2)}
+.importDialog select{width:100%;height:34px;padding:0 8px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font-size:var(--text-md);font-weight:400}
+.importDialog .importCount,.importDialog .importLimits{margin-top:8px;font-size:var(--text-sm);color:var(--muted)}
+.importDialog .importPreview{max-width:100%;overflow:auto;margin-top:10px;border:1px solid var(--line)}
+.importDialog .importPreview table{min-width:100%;width:max-content;max-width:1100px;border-collapse:collapse;font-size:var(--text-sm)}
+.importDialog .importPreview caption{padding:7px 10px;text-align:left;color:var(--muted);background:var(--surface-2);border-bottom:1px solid var(--line)}
+.importDialog .importPreview :is(th,td){max-width:180px;padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}
+.importDialog .importPreview thead th{font-weight:600;color:var(--ink-2)}
+.importDialog .importPreview tbody th{font-family:var(--font-mono);font-weight:500;color:var(--muted)}
+.importDialog .importPreview small{display:block;font-weight:400;color:var(--muted);font-family:var(--font-mono)}
+.importDialog .importDirected{display:flex;align-items:center;gap:8px;margin:16px 0 0;font-size:var(--text-md);color:var(--ink-2)}
+.importDialog input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.importDialog .importErrors{margin:10px 0 0;padding:8px 10px 8px 28px;border:1px solid var(--danger-line);background:var(--danger-soft);color:var(--danger);font-size:var(--text-sm);overflow-wrap:anywhere}
+.importDialog .importActions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin:20px -24px -20px;padding:14px 24px;border-top:1px solid var(--line);background:var(--surface-2)}
+.importDialog .importActions button{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:var(--control-h);padding:0 14px;border:1px solid var(--line-strong);background:var(--surface);font-size:var(--text-md);font-weight:600;line-height:1}
+.importDialog .importActions button:hover:not(:disabled){background:var(--surface-3)}
+.importDialog .importActions button[type=submit]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.importDialog .importActions button[type=submit]:hover:not(:disabled){background:var(--accent-hover)}
+@media (max-width:560px){
+  .importDialog form{padding:16px 16px 16px}
+  .importDialog .importActions{margin:18px -16px -16px;padding:12px 16px}
+  .importDialog .importMappings{grid-template-columns:repeat(2,minmax(0,1fr))}
 }

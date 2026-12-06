@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { BrainCircuit, ChevronDown, Download, RotateCcw, Upload } from 'lucide-react';
+import { ChevronDown, Download, RotateCcw, Upload } from 'lucide-react';
 import modelGraph, { run } from './datasets/model-example.js';
 import { matchesModelGraph, parsePredictions, predictionsCsv } from './datasets/model-example-import.js';
 import { MAX_CSV_BYTES } from './data.js';
@@ -38,7 +38,7 @@ function Demo({ g, onSelect }) {
     if (!selected) return;
     setBusy(true); setError('');
     try {
-      if (selected.size > MAX_CSV_BYTES) throw new Error('Each CSV must be 5 MiB or smaller.');
+      if (selected.size > MAX_CSV_BYTES) throw new Error('CSV 파일은 각각 5 MiB 이하여야 합니다.');
       const result = parsePredictions(await selected.text(), g);
       setImported({ ...result, fileName: selected.name }); setFocus(''); setLabel('all'); setLimit(40);
     } catch (failure) { setError(failure.message); }
@@ -49,45 +49,45 @@ function Demo({ g, onSelect }) {
     const link = document.createElement('a');
     link.href = url; link.download = 'predictions.csv'; link.click(); URL.revokeObjectURL(url);
   }
-  return <section className="model-demo" aria-label="GCN research showcase">
-    <div className="model-heading"><div><span className="model-kicker"><BrainCircuit size={15} /> OFFLINE MODEL EXAMPLE</span><h2>GCN link prediction</h2></div>
+  return <section className="model-demo" aria-label="GCN 연구 예시">
+    <div className="model-heading"><h2>GCN 링크 예측</h2>
       <div className="model-actions">
-        <input ref={file} type="file" accept=".csv,text/csv" aria-label="Predictions CSV" hidden onChange={importFile} />
-        <button type="button" disabled={busy} onClick={() => file.current.click()}><Upload size={15} />Import CSV</button>
-        <button type="button" className="model-icon" disabled={!pairs.length} title="Download predictions CSV" aria-label="Download predictions CSV" onClick={download}><Download size={16} /></button>
-        {imported && <button type="button" className="model-icon" title="Restore bundled scores" aria-label="Restore bundled scores" onClick={() => { setImported(null); setError(''); setLimit(40); setFocus(''); setLabel('all'); }}><RotateCcw size={16} /></button>}
+        <input ref={file} type="file" accept=".csv,text/csv" aria-label="예측 CSV" hidden onChange={importFile} />
+        <button type="button" disabled={busy} onClick={() => file.current.click()}><Upload size={15} />CSV 가져오기</button>
+        <button type="button" className="model-icon" disabled={!pairs.length} title="예측 CSV 내려받기" aria-label="예측 CSV 내려받기" onClick={download}><Download size={16} /></button>
+        {imported && <button type="button" className="model-icon" title="내장 점수 복원" aria-label="내장 점수 복원" onClick={() => { setImported(null); setError(''); setLimit(40); setFocus(''); setLabel('all'); }}><RotateCcw size={16} /></button>}
       </div>
     </div>
-    <p className="model-disclosure">Synthetic graph · offline CPU training · held-out evaluation<br />Not a grant result, empirical finding or live inference. Raw scores are not probabilities.</p>
+    <p className="model-disclosure">합성 그래프, 오프라인 CPU 학습, 보류 평가(held-out)<br />연구비 사업의 결과도, 실증적 발견도, 실시간 추론도 아닙니다. 원점수는 확률이 아닙니다.</p>
     {error && <p className="model-error" role="alert">{error}</p>}
-    {!bundled && !imported && <p className="model-error" role="status">Bundled scores do not match this graph. No bundled predictions or metrics are shown.</p>}
-    {imported ? <div className="model-imported"><b>Imported scores · training and architecture unverified</b><span>{imported.fileName} · run {runId}</span><span>Evaluation labels, if supplied, are unverified. Bundled metrics do not apply.</span></div> : bundled && <>
-      <div className="model-observations"><span><b>{g.edges.length}</b> observed training edges</span><span><b>{run.evaluation_pairs.length}</b> held-out pairs · evaluation only</span></div>
-      <div className="model-metric-wrap"><table className="model-metrics"><caption>Held-out ranking metrics · same split, seeds and fixed training budget</caption><thead><tr><th>Encoder</th><th>ROC AUC</th><th>Average precision</th><th>Parameters</th></tr></thead><tbody>{run.models.map(model => <tr key={model.id}>
-        <th><span className={`model-swatch model-layer-${model.layers}`} />{model.layers} {model.layers === 1 ? 'layer' : 'layers'}</th><td>{fixed(model.evaluation.roc_auc)}</td><td>{fixed(model.evaluation.average_precision)}</td><td>{model.parameter_count}</td>
+    {!bundled && !imported && <p className="model-error" role="status">내장 점수가 이 그래프와 맞지 않습니다. 내장 예측과 지표를 표시하지 않습니다.</p>}
+    {imported ? <div className="model-imported"><b>가져온 점수: 학습과 구조 미검증</b><span>{imported.fileName}, 실행 {runId}</span><span>평가 레이블이 있어도 검증되지 않았습니다. 내장 지표는 적용되지 않습니다.</span></div> : bundled && <>
+      <div className="model-observations"><span>관측된 학습 엣지 <b>{g.edges.length}</b>개</span><span>보류 쌍 <b>{run.evaluation_pairs.length}</b>개 (평가 전용)</span></div>
+      <div className="model-metric-wrap"><table className="model-metrics"><caption>보류 평가 순위 지표: 같은 분할, 같은 시드, 고정 학습 예산</caption><thead><tr><th>인코더</th><th>ROC AUC</th><th>평균 정밀도</th><th>매개변수</th></tr></thead><tbody>{run.models.map(model => <tr key={model.id}>
+        <th><span className={`model-swatch model-layer-${model.layers}`} />{model.layers}계층</th><td>{fixed(model.evaluation.roc_auc)}</td><td>{fixed(model.evaluation.average_precision)}</td><td>{model.parameter_count}</td>
       </tr>)}</tbody></table></div>
     </>}
     <div className="model-controls">
-      <label>Endpoint<select aria-label="Prediction endpoint" value={focus} onChange={event => { setFocus(event.target.value); setLimit(40); }}><option value="">All nodes</option>{g.nodes.map(node => <option key={node.id} value={node.id}>{node.label}</option>)}</select></label>
-      <label>Evaluation label<select aria-label="Evaluation label filter" value={label} onChange={event => { setLabel(event.target.value); setLimit(40); }}><option value="all">All labels</option><option value="1">Positive</option><option value="0">Nonedge / negative</option></select></label>
-      <label>Order<select aria-label="Score order" value={order} onChange={event => { setOrder(event.target.value); setLimit(40); }}><option value="score_2layer">2-layer score</option><option value="score_1layer">1-layer score</option><option value="difference">Absolute score difference</option></select></label>
+      <label>끝점<select aria-label="예측 끝점" value={focus} onChange={event => { setFocus(event.target.value); setLimit(40); }}><option value="">전체 노드</option>{g.nodes.map(node => <option key={node.id} value={node.id}>{node.label}</option>)}</select></label>
+      <label>평가 레이블<select aria-label="평가 레이블 필터" value={label} onChange={event => { setLabel(event.target.value); setLimit(40); }}><option value="all">전체 레이블</option><option value="1">양성</option><option value="0">비연결, 음성</option></select></label>
+      <label>정렬<select aria-label="점수 정렬" value={order} onChange={event => { setOrder(event.target.value); setLimit(40); }}><option value="score_2layer">2계층 점수</option><option value="score_1layer">1계층 점수</option><option value="difference">점수 차이 절댓값</option></select></label>
     </div>
-    <p className="model-status" role="status">{busy ? 'Reading local CSV…' : `${ranked.length} candidate pairs · ${Math.min(limit, ranked.length)} shown · ${imported ? 'imported' : 'bundled'} scores`}</p>
-    <div className="model-predictions"><table><caption>Candidate scores only · no predicted links added to the observed graph</caption><thead><tr><th>Endpoint pair</th><th>1-layer score</th><th>2-layer score</th><th>Δ (2 − 1)</th><th>{imported ? 'Imported evaluation label (unverified)' : 'Held-out evaluation label'}</th></tr></thead><tbody>{ranked.slice(0, limit).map(pair => <tr key={JSON.stringify([pair.source, pair.target])}>
+    <p className="model-status" role="status">{busy ? '로컬 CSV를 읽는 중…' : `후보 쌍 ${ranked.length}개, ${Math.min(limit, ranked.length)}개 표시, ${imported ? '가져온' : '내장'} 점수`}</p>
+    <div className="model-predictions"><table><caption>후보 점수만 표시합니다. 예측 링크는 관측 그래프에 추가되지 않습니다.</caption><thead><tr><th>끝점 쌍</th><th>1계층 점수</th><th>2계층 점수</th><th>Δ (2계층 − 1계층)</th><th>{imported ? '가져온 평가 레이블 (미검증)' : '보류 평가 레이블'}</th></tr></thead><tbody>{ranked.slice(0, limit).map(pair => <tr key={JSON.stringify([pair.source, pair.target])}>
       <td className="model-pair"><button type="button" disabled={!onSelect} onClick={() => onSelect?.(pair.source)}>{nodes.get(pair.source).label}</button><span>↔</span><button type="button" disabled={!onSelect} onClick={() => onSelect?.(pair.target)}>{nodes.get(pair.target).label}</button></td>
       <td><Score value={pair.score_1layer} layer={1} range={range} /></td><td><Score value={pair.score_2layer} layer={2} range={range} /></td><td className="model-delta">{compact(pair.score_2layer - pair.score_1layer)}</td>
-      <td className="model-eval">{pair.evaluation_label == null ? 'Not supplied' : imported ? (pair.evaluation_label ? 'Positive (unverified)' : 'Negative (unverified)') : pair.evaluation_label ? 'Synthetic positive' : 'Synthetic nonedge'}</td>
-    </tr>)}</tbody></table>{!ranked.length && <p className="model-empty">No matching candidate pairs.</p>}</div>
-    {ranked.length > limit && <button type="button" className="model-more" onClick={() => setLimit(value => value + 40)}><ChevronDown size={15} />Show 40 more</button>}
-    <details className="model-provenance"><summary>Source and run metadata · {runId || 'no matching run'}</summary>
-      {imported ? <dl><dt>Source</dt><dd>Local CSV: {imported.fileName}</dd><dt>Declared run</dt><dd>{runId}</dd><dt>Verification</dt><dd>Schema and graph-node checks only; no checkpoint loaded, training run or model provenance verified.</dd></dl> : bundled && <>
-        <dl><dt>Run / source</dt><dd>{run.metadata.run_id} / {run.metadata.source}</dd><dt>Script</dt><dd>{run.metadata.script}</dd><dt>Script SHA-256</dt><dd>{run.metadata.script_sha256}</dd><dt>Runtime</dt><dd>CPU · Python {run.metadata.runtime.python} · NumPy {run.metadata.runtime.numpy} · scikit-learn {run.metadata.runtime.scikit_learn}</dd>
-          <dt>Split</dt><dd>{run.metadata.split}. {run.training_pairs.length} training pairs, {run.evaluation_pairs.length} evaluation pairs. Evaluation labels never enter adjacency, features, loss or model selection.</dd>
-          <dt>Features</dt><dd>{run.metadata.features}</dd><dt>Encoder</dt><dd>{run.metadata.encoder}</dd><dt>Decoder</dt><dd>{run.metadata.decoder}</dd><dt>Training</dt><dd>{run.metadata.optimizer}; {run.metadata.config.epochs} epochs, learning rate {run.metadata.config.learning_rate}, L2 {run.metadata.config.l2}, hidden width {run.metadata.config.hidden}.</dd>
-          <dt>Seeds</dt><dd>Graph {run.metadata.config.graph_seed} · split {run.metadata.config.split_seed} · features {run.metadata.config.feature_seed} · weights {run.metadata.config.weight_seed}</dd>
-          {run.models.map(model => <React.Fragment key={model.id}><dt>{model.layers}-layer training loss</dt><dd>{fixed(model.initial_loss)} → {fixed(model.final_loss)}</dd></React.Fragment>)}
+      <td className="model-eval">{pair.evaluation_label == null ? '미제공' : imported ? (pair.evaluation_label ? '양성 (미검증)' : '음성 (미검증)') : pair.evaluation_label ? '합성 양성' : '합성 비연결'}</td>
+    </tr>)}</tbody></table>{!ranked.length && <p className="model-empty">조건에 맞는 후보 쌍이 없습니다.</p>}</div>
+    {ranked.length > limit && <button type="button" className="model-more" onClick={() => setLimit(value => value + 40)}><ChevronDown size={15} />40개 더 보기</button>}
+    <details className="model-provenance"><summary>출처와 실행 메타데이터: {runId || '일치하는 실행 없음'}</summary>
+      {imported ? <dl><dt>출처</dt><dd>로컬 CSV: {imported.fileName}</dd><dt>선언된 실행</dt><dd>{runId}</dd><dt>검증 범위</dt><dd>스키마와 그래프 노드만 확인했습니다. 체크포인트 로드, 학습 실행, 모델 출처는 검증하지 않았습니다.</dd></dl> : bundled && <>
+        <dl><dt>실행 / 출처</dt><dd>{run.metadata.run_id} / {run.metadata.source}</dd><dt>스크립트</dt><dd>{run.metadata.script}</dd><dt>Script SHA-256</dt><dd>{run.metadata.script_sha256}</dd><dt>런타임</dt><dd>CPU, Python {run.metadata.runtime.python}, NumPy {run.metadata.runtime.numpy}, scikit-learn {run.metadata.runtime.scikit_learn}</dd>
+          <dt>분할</dt><dd>{run.metadata.split}. 학습 쌍 {run.training_pairs.length}개, 평가 쌍 {run.evaluation_pairs.length}개. 평가 레이블은 인접 행렬, 특징, 손실, 모델 선택에 쓰이지 않습니다.</dd>
+          <dt>특징</dt><dd>{run.metadata.features}</dd><dt>인코더</dt><dd>{run.metadata.encoder}</dd><dt>디코더</dt><dd>{run.metadata.decoder}</dd><dt>학습</dt><dd>{run.metadata.optimizer}; 에폭 {run.metadata.config.epochs}, 학습률 {run.metadata.config.learning_rate}, L2 {run.metadata.config.l2}, 은닉 폭 {run.metadata.config.hidden}.</dd>
+          <dt>시드</dt><dd>그래프 {run.metadata.config.graph_seed}, 분할 {run.metadata.config.split_seed}, 특징 {run.metadata.config.feature_seed}, 가중치 {run.metadata.config.weight_seed}</dd>
+          {run.models.map(model => <React.Fragment key={model.id}><dt>{model.layers}계층 학습 손실</dt><dd>{fixed(model.initial_loss)} → {fixed(model.final_loss)}</dd></React.Fragment>)}
           {Object.entries(run.metadata.input_sha256).map(([key, hash]) => <React.Fragment key={key}><dt>{key} SHA-256</dt><dd>{hash}</dd></React.Fragment>)}
-        </dl><p>One small synthetic transductive split, not a benchmark of general superiority. No confidence intervals or calibration claims.</p>
+        </dl><p>작은 합성 트랜스덕티브 분할 하나의 결과이며, 일반적 우월성을 보이는 벤치마크가 아닙니다. 신뢰구간이나 보정(calibration)에 관한 주장은 없습니다.</p>
       </>}
     </details>
   </section>;

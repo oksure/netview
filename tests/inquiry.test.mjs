@@ -41,7 +41,7 @@ test('citation paper years filter peer attrs, not citation dates or the selected
   const before=structuredClone(citationGraph)
   const answer=inquire(citations,'a','incoming',filter('peer'))
   assert.match(answer.title,/이웃 2개 . 엣지 3개.*상대 노드 연도 >= 2020/)
-  assert.equal(answer.body,'Boundary paper, New paper · 연도 미상 또는 유효하지 않은 연결 2개 제외')
+  assert.equal(answer.body,'Boundary paper, New paper\n연도 미상 또는 유효하지 않은 연결 2개 제외')
   assert.deepEqual(answer.rowIds,[2,3,4])
   assert.deepEqual(answer.refs,['엣지 #2','엣지 #3','엣지 #4','노드 CSV #3','노드 CSV #4'])
   assert.deepEqual(citationGraph,before)
