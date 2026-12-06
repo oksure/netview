@@ -40,6 +40,9 @@
   .datasetPicker{flex:1;width:auto;max-width:none}
   .topActions{margin-left:0;gap:4px}
   .csvButton,.searchTrigger,.sessionTrigger,.cloudTrigger{width:36px;padding:0;justify-content:center}
+  /* No room for these on a phone: the footer and the command palette carry the same links. */
+  .headerLink{display:none}
+  .datasetPicker{min-width:112px}
   .workspace{grid-template-columns:minmax(0,1fr);grid-template-areas:"center" "inspector" "library"}
   .center{height:62dvh;min-height:400px;margin:0 10px 4px}
   .inspector{height:auto;min-height:0;padding-top:8px}
@@ -57,4 +60,12 @@
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+@media (max-width:480px){
+  .brandName{display:none}
+}
+@media (max-width:380px){
+  /* The theme switch stays in the command palette. */
+  .themeToggle{display:none}
+  .datasetPicker{min-width:72px}
 }

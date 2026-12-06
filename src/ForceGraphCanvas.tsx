@@ -2,6 +2,7 @@ import React from "react";
 
 import { useRef, useCallback, useEffect, useState, useMemo } from "react";
 import ForceGraph2D from "react-force-graph-2d";
+import { forceX, forceY } from "d3-force-3d";
 import { createLayoutCamera, createLayoutStore, geometryFitsViewport, normalizeLayoutSnapshot, visibleLabelIds } from "./layout.js";
 
 export interface GraphNode {
@@ -85,6 +86,26 @@ const GROUP_COLORS = [
   "#fb923c", "#38bdf8", "#4ade80", "#f472b6", "#facc15",
 ];
 
+// How far the toolbar, legend and buttons laid over the canvas reach in from each edge.
+function overlayInsets(container: HTMLElement | null) {
+  const insets = {top: 0, right: 0, bottom: 0, left: 0};
+  const frame = container?.getBoundingClientRect();
+  if (!container || !frame || frame.width <= 0 || frame.height <= 0) return insets;
+  for (const element of container.parentElement?.querySelectorAll<HTMLElement>("[data-overlay]") ?? []) {
+    const r = element.getBoundingClientRect();
+    if (!r.width || !r.height || r.bottom <= frame.top || r.top >= frame.bottom || r.right <= frame.left || r.left >= frame.right) continue;
+    if (r.top - frame.top < frame.bottom - r.bottom) insets.top = Math.max(insets.top, r.bottom - frame.top);
+    else insets.bottom = Math.max(insets.bottom, frame.bottom - r.top);
+  }
+  // Never let the overlays leave less than half of the height for the graph.
+  const spare = frame.height * 0.5;
+  if (insets.top + insets.bottom > spare) {
+    const scale = spare / (insets.top + insets.bottom);
+    insets.top *= scale; insets.bottom *= scale;
+  }
+  return insets;
+}
+
 function getNodeId(node: GraphNode | string | number | undefined): string {
   if (typeof node === "string") return node;
   if (typeof node === "number") return String(node);
@@ -138,6 +159,33 @@ export default function ForceGraphCanvas({
   const [dims, setDims] = useState({ width: 0, height: 0 });
   const hasDimensions = dims.width > 0 && dims.height > 0;
   const [hoverNodeId, setHoverNodeId] = useState<string | null>(null);
+  // An animated fit must not be cut short by the per-frame "keep everything visible" check.
+  const animatingUntil = useRef(0);
+  const dimsRef = useRef(dims);
+  dimsRef.current = dims;
+  // Fit the graph into the part of the canvas that the toolbar, legend and buttons
+  // (elements marked data-overlay) leave free, so no node ends up under them.
+  const smoothFit = useCallback((ms: number) => {
+    const fg = fgRef.current, box = fg?.getGraphBbox?.();
+    const {width, height} = dimsRef.current;
+    if (!fg || !box || width <= 0 || height <= 0) return;
+    const insets = overlayInsets(containerRef.current), pad = Math.min(32, width * 0.06, height * 0.06);
+    const left = insets.left + pad, right = insets.right + pad, top = insets.top + pad, bottom = insets.bottom + pad;
+    const areaW = Math.max(40, width - left - right), areaH = Math.max(40, height - top - bottom);
+    const k = Math.min(4, Math.max(0.02, Math.min(areaW / Math.max(1, box.x[1] - box.x[0]), areaH / Math.max(1, box.y[1] - box.y[0]))));
+    // centerAt names the graph point at the screen centre; shift it so the box centres in the free area.
+    const x = (box.x[0] + box.x[1]) / 2 + (width / 2 - (left + areaW / 2)) / k;
+    const y = (box.y[0] + box.y[1]) / 2 + (height / 2 - (top + areaH / 2)) / k;
+    animatingUntil.current = performance.now() + ms + 60;
+    fg.zoom(k, ms);
+    fg.centerAt(x, y, ms);
+  }, []);
+  // Fit now and keep fitting while the layout settles, until the user pans or zooms.
+  const refit = useCallback((ms: number) => {
+    camera.reset();
+    camera.pendingFit = false;
+    smoothFit(ms);
+  }, [camera, smoothFit]);
 
   const publishPins = useCallback(() => {
     const count = store.pins.size;
@@ -202,14 +250,21 @@ export default function ForceGraphCanvas({
     return () => obs.disconnect();
   }, [camera]);
 
-  // Update physics without touching positions or user pins.
+  // Update physics without touching positions or user pins. Gravity pulls each free node
+  // toward the origin on its own. d3's forceCenter would instead translate the whole
+  // cloud so that the mean of all nodes, pinned ones included, sits at the origin; the
+  // pins snap back every tick, so the free nodes would drift away from them for good.
+  const reheatRef = useRef<{layoutData: GraphData | null; physics: string}>({layoutData: null, physics: ""});
   useEffect(() => {
     const fg = fgRef.current;
     if (!fg) return;
     const charge = fg.d3Force("charge");
     if (charge?.strength) charge.strength(chargeStrength);
-    const center = fg.d3Force("center");
-    if (center?.strength) center.strength(gravity);
+    if (fg.d3Force("center")) fg.d3Force("center", null);
+    const pull = gravity * 0.4;
+    const x = fg.d3Force("x"), y = fg.d3Force("y");
+    if (x?.strength) x.strength(pull); else fg.d3Force("x", forceX(0).strength(pull));
+    if (y?.strength) y.strength(pull); else fg.d3Force("y", forceY(0).strength(pull));
     const link = fg.d3Force("link");
     if (link?.distance) link.distance(linkDistance);
     const previous = physicsRef.current;
@@ -222,9 +277,19 @@ export default function ForceGraphCanvas({
       camera.reset();
       previousModeRef.current = mode;
     }
-    fg.d3ReheatSimulation();
+    // Reheat only when the graph or the physics changed, never because a pin or a drag
+    // released the replay hold: a full reheat would shake every settled node.
+    const physics = [gravity, chargeStrength, linkDistance, mode, frozen, hasDimensions].join();
+    const seen = reheatRef.current;
+    if (seen.layoutData !== layoutData || seen.physics !== physics) {
+      const before = new Set(seen.layoutData?.nodes.map(node => node.id) ?? []);
+      // A different node set (new focus, expanded neighbours) is a new picture: fit it again.
+      if (seen.layoutData && (before.size !== layoutData.nodes.length || layoutData.nodes.some(node => !before.has(node.id)))) refit(400);
+      reheatRef.current = {layoutData, physics};
+      fg.d3ReheatSimulation();
+    }
     publishPins();
-  }, [gravity, chargeStrength, linkDistance, layoutData, mode, frozen, publishPins, hasDimensions, replayHeld, camera]);
+  }, [gravity, chargeStrength, linkDistance, layoutData, mode, frozen, publishPins, hasDimensions, replayHeld, camera, refit]);
 
   // Memoize the value, not the function — passing a fresh {nodes, links} object on every
   // render makes react-force-graph treat the data as new and re-init the simulation,
@@ -266,9 +331,8 @@ export default function ForceGraphCanvas({
   useEffect(() => {
     if (fitTrigger === triggersRef.current.fitTrigger) return;
     triggersRef.current.fitTrigger = fitTrigger;
-    camera.stop();
-    fgRef.current?.zoomToFit?.(400, Math.min(60, dims.width * 0.12, dims.height * 0.12));
-  }, [fitTrigger, dims, camera]);
+    refit(400);
+  }, [fitTrigger, refit]);
 
   useEffect(() => {
     if (unpinTrigger === triggersRef.current.unpinTrigger) return;
@@ -286,14 +350,53 @@ export default function ForceGraphCanvas({
     store.togglePin(selectedNodeId);
     setReplayHeld(false);
     publishPins();
-    fgRef.current?.d3ReheatSimulation();
   }, [pinTrigger, selectedNodeId, store, publishPins]);
 
+  // While a node is dragged the engine must keep ticking so its neighbours follow; force-graph
+  // would otherwise stop on the next frame because alpha is already below d3AlphaMin.
+  // A drag is local: nodes more than two hops away are held where they are until the layout
+  // has settled again, so the far side of the graph does not swing round to make room.
+  const [dragging, setDragging] = useState(false);
+  const draggingRef = useRef(false);
+  const heldRef = useRef(new Set<string>());
+  const releaseHeld = useCallback(() => {
+    for (const id of heldRef.current) {
+      const node = store.nodes.get(id) as GraphNode | undefined;
+      if (node && !store.pins.has(id) && physicsRef.current.mode === "force" && !physicsRef.current.frozen) {
+        delete node.fx;
+        delete node.fy;
+      }
+    }
+    heldRef.current.clear();
+  }, [store]);
+  const handleNodeDrag = useCallback((node: GraphNode) => {
+    if (draggingRef.current) return;
+    draggingRef.current = true;
+    setDragging(true);
+    releaseHeld();
+    if (physicsRef.current.mode !== "force" || physicsRef.current.frozen) return;
+    const near = new Set([node.id]);
+    let ring = [node.id];
+    for (let hop = 0; hop < 2; hop++) {
+      const next: string[] = [];
+      for (const id of ring) for (const k of adjacency.get(id) ?? []) if (!near.has(k)) { near.add(k); next.push(k); }
+      ring = next;
+    }
+    for (const other of layoutData.nodes) {
+      if (near.has(other.id) || other.fx !== undefined) continue;
+      other.fx = other.x;
+      other.fy = other.y;
+      heldRef.current.add(other.id);
+    }
+  }, [releaseHeld, adjacency, layoutData]);
   const handleNodeDragEnd = useCallback((node: GraphNode) => {
+    draggingRef.current = false;
+    setDragging(false);
+    // force-graph already keeps the simulation cooling after a drag; reheating here
+    // would throw every other node around.
     store.pin(node);
     setReplayHeld(false);
     publishPins();
-    fgRef.current?.d3ReheatSimulation();
   }, [store, publishPins]);
 
   const labelText = useCallback((node: GraphNode) => {
@@ -313,7 +416,7 @@ export default function ForceGraphCanvas({
     if (ready && camera.pendingFit &&
         filteredData.nodes.every(node => Number.isFinite(node.x) && Number.isFinite(node.y))) {
       camera.pendingFit = false;
-      fgRef.current?.zoomToFit?.(0, Math.min(60, dims.width * 0.12, dims.height * 0.12));
+      smoothFit(0);
     }
     const priority = new Set(highlightNodeIds);
     if (selectedNodeId) priority.add(selectedNodeId);
@@ -321,24 +424,58 @@ export default function ForceGraphCanvas({
     ctx.font = `${11 / Math.max(scale, 0.01)}px ${palette.font}`;
     labelIdsRef.current = visibleLabelIds(filteredData.nodes, scale,
       (node: GraphNode) => ctx.measureText(labelText(node)).width * scale, priority);
-  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims, camera, palette]);
+  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims, camera, palette, smoothFit]);
 
-  const fitGeometry = useCallback(() => {
-    fgRef.current?.zoomToFit?.(0, Math.min(60, dims.width * 0.12, dims.height * 0.12));
-  }, [dims]);
+  const fitGeometry = useCallback(() => smoothFit(0), [smoothFit]);
 
   const keepGeometryVisible = useCallback((ctx: CanvasRenderingContext2D, scale: number) => {
     const fg = fgRef.current, ratio = window.devicePixelRatio || 1;
-    if (!fg || !camera.automaticFit || dims.width <= 0 || dims.height <= 0 ||
+    if (!fg || !camera.automaticFit || performance.now() < animatingUntil.current || dims.width <= 0 || dims.height <= 0 ||
         Math.abs(ctx.canvas.width / ratio - dims.width) >= 2 ||
         Math.abs(ctx.canvas.height / ratio - dims.height) >= 2) return;
     if (!geometryFitsViewport(filteredData.nodes, dims.width, dims.height, scale,
-        (x: number, y: number) => fg.graph2ScreenCoords(x, y))) fitGeometry();
+        (x: number, y: number) => fg.graph2ScreenCoords(x, y), overlayInsets(containerRef.current))) fitGeometry();
   }, [dims, filteredData.nodes, fitGeometry, camera]);
 
+  const runningRef = useRef(true);
+  const handleEngineTick = useCallback(() => { runningRef.current = true; }, []);
   const handleEngineStop = useCallback(() => {
-    if (camera.automaticFit) fitGeometry();
-  }, [fitGeometry, camera]);
+    runningRef.current = false;
+    if (!draggingRef.current) releaseHeld();
+    if (camera.automaticFit) smoothFit(300);
+  }, [camera, smoothFit, releaseHeld]);
+
+  // Picking a node elsewhere (list, panel, search, back) brings it into view when it is
+  // off screen or under the toolbar, keeping the zoom; a node already in view stays put.
+  const selectedRef = useRef(selectedNodeId);
+  useEffect(() => {
+    if (selectedRef.current === selectedNodeId) return;
+    selectedRef.current = selectedNodeId;
+    const fg = fgRef.current, node = filteredData.nodes.find(n => n.id === selectedNodeId);
+    if (!fg || !node || camera.automaticFit || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return;
+    const {x, y} = fg.graph2ScreenCoords(node.x, node.y), margin = 56;
+    if (x < margin || x > dims.width - margin || y < margin + 40 || y > dims.height - margin)
+      fg.centerAt(node.x, node.y, 450);
+  }, [selectedNodeId, filteredData, camera, dims]);
+
+  // Read-only probe for browser tests: graph and screen positions, pins, camera, engine state.
+  useEffect(() => {
+    const probe = {
+      nodes: () => filteredData.nodes.map(n => {
+        const screen = fgRef.current?.graph2ScreenCoords(n.x ?? 0, n.y ?? 0) ?? {x: NaN, y: NaN};
+        return {id: n.id, label: String(n.label ?? n.name ?? n.id), x: n.x, y: n.y, sx: screen.x, sy: screen.y, pinned: store.pins.has(n.id)};
+      }),
+      links: () => filteredData.links.map(l => [getNodeId(l.source as GraphNode | string), getNodeId(l.target as GraphNode | string)]),
+      camera: () => fgRef.current ? {...fgRef.current.centerAt(), k: fgRef.current.zoom()} : null,
+      running: () => runningRef.current,
+      size: () => ({...dims}),
+    };
+    (window as unknown as {__netviewGraph?: typeof probe}).__netviewGraph = probe;
+    return () => {
+      const w = window as unknown as {__netviewGraph?: typeof probe};
+      if (w.__netviewGraph === probe) delete w.__netviewGraph;
+    };
+  }, [filteredData, store, dims]);
 
   const stopAutomaticFit = useCallback(() => {
     camera.stop();
@@ -450,16 +587,25 @@ export default function ForceGraphCanvas({
         linkWidth={showEdges ? linkWidth as Parameters<typeof ForceGraph2D>[0]["linkWidth"] : () => 0}
         onNodeClick={(node) => handleNodeClick(node as GraphNode)}
         onNodeHover={(node) => handleNodeHover(node as GraphNode | null)}
+        onNodeDrag={handleNodeDrag}
         onNodeDragEnd={(node) => handleNodeDragEnd(node as GraphNode)}
         onBackgroundClick={handleBackgroundClick}
         nodeLabel={(node) => {
-          if (!showTooltip) return "";
+          // The canvas already draws the name; the tooltip is for hidden labels only, and
+          // never during a drag, where it would stay behind at the starting point.
+          if (!showTooltip || showLabels || dragging) return "";
           const text = document.createElement("span");
           text.textContent = String(node.name ?? node.label ?? node.id);
           return text;
         }}
-        cooldownTicks={mode === "force" && !frozen && !replayHeld ? 160 : 0}
+        // Run until the layout has actually converged (alpha below d3AlphaMin), not for a
+        // fixed tick count: a half-settled layout keeps moving the next time anything nudges it.
+        cooldownTicks={mode === "force" && !frozen && !replayHeld ? 1200 : 0}
+        d3AlphaMin={dragging ? 0 : 0.004}
         onEngineStop={handleEngineStop}
+        onEngineTick={handleEngineTick}
+        minZoom={0.02}
+        maxZoom={12}
         nodeId="id"
       />}
     </div>

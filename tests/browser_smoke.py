@@ -1,5 +1,5 @@
 """Run against a local build or a deployed dev Worker; paid inference is opt-in."""
-import argparse
+import argparse, sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 import re
@@ -8,17 +8,32 @@ ANALYTICS = re.compile(r'^https://(static\.cloudflareinsights\.com|umami\.hwpark
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
 ap.add_argument("--ai", action="store_true")
+ap.add_argument("--state", type=Path, help="Playwright storage state of a browser signed in to the site; --ai needs it, since AI questions are for signed-in accounts")
 ap.add_argument("--shots", type=Path)
 args = ap.parse_args()
+if args.ai and not (args.state and args.state.is_file()):
+  sys.exit("--ai needs --state FILE: the storage state of a browser signed in to the site")
+
+def require_signed_in(page):
+  """--state must still hold a live session (sessions last one hour); stop with a clear message if not."""
+  account = page.evaluate("() => fetch('/api/cloud/status', {cache: 'no-store'}).then(r => r.json()).then(s => s.account)")
+  if not account:
+    sys.exit("--state is not signed in any more (sessions last one hour): sign in again and export a fresh state")
+
+
 with sync_playwright() as p:
   browser = p.chromium.launch(executable_path="/usr/bin/microsoft-edge", headless=True)
   for mobile in (False, True):
-    page = browser.new_page(viewport={"width": 390 if mobile else 1440, "height": 850})
+    signed = args.ai and not mobile
+    context = browser.new_context(viewport={"width": 390 if mobile else 1440, "height": 850}, storage_state=str(args.state) if signed else None)
+    page = context.new_page()
     page.route(ANALYTICS, lambda r: r.abort())  # keep QA runs out of the visit counts and POST checks
     errors, posts = [], []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("request", lambda r: posts.append((r.url, r.post_data)) if r.method == "POST" else None)
     page.goto(args.url, wait_until="networkidle", timeout=25000)
+    if signed:
+      require_signed_in(page)
     expect(page.get_by_test_id("focus")).to_have_text("Valjean")
     catalog = page.get_by_role("combobox",name="데이터셋 선택")
     expect(catalog).to_have_value("lesmis")

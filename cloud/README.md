@@ -61,17 +61,23 @@ refetches status, and a Refresh button appears once signed in. If the host ever 
   The module reads and writes only its own `cloud_*` tables and never the
   inference tables (`ai_daily_usage`, `ai_client_usage`) or credentials. The
   tables come from `migrations/0005_cloud_accounts.sql` and
-  `migrations/0006_cloud_identities.sql` (both folded into `schema.sql` for
+  `migrations/0006_cloud_identities.sql`, with the quota raised by
+  `migrations/0007_cloud_quota_10.sql`, share links added by
+  `migrations/0008_cloud_shares.sql` and retired handles by
+  `migrations/0009_cloud_retired_handles.sql` (all folded into `schema.sql` for
   fresh databases). Apply each once, in order, as one transactional batch.
   0005 only creates tables, indexes and triggers; 0006 rebuilds the account
-  tables children-first, copying every row, so no cascade fires. D1 must support
+  tables children-first, copying every row, so no cascade fires. 0007 only replaces the quota trigger; 0008 adds a column and a table; 0009 adds a table. D1 must support
   transactional `batch`, foreign keys, STRICT tables, triggers, and
   `INSERT`/`UPDATE`/`DELETE ... RETURNING`.
 - **R2:** a dedicated private bucket `netview`, bound as `CLOUD_BUCKET`
   in `wrangler.jsonc`. Keep public `r2.dev` access disabled, attach no public
   custom domain, and do not expose it through another Worker. Do not configure
-  lifecycle rules that delete live objects. There are no object URLs, presigned
-  links, share tokens, or public retrieval routes. Because the binding is in
+  lifecycle rules that delete live objects. There are no object URLs or presigned
+  links. The one public read path is `GET /api/share/:handle/:slug`: it answers only
+  for a live share of a ready project whose account is not being deleted, sends
+  `no-store` and `noindex`, and is rate-limited per client by the `SHARE_LIMIT`
+  binding (300 opens a minute per network and link). Because the binding is in
   `wrangler.jsonc`, the bucket must exist before the next deploy.
 
 ## Accounts And Identity
@@ -150,7 +156,10 @@ cookie/popup behavior, R2 privacy and the D1 migration before enabling.
    `npx wrangler d1 execute netview-lab-usage --remote --command "SELECT name FROM sqlite_schema WHERE name LIKE 'cloud%'"`
 2. Apply the migrations in order:
    `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0005_cloud_accounts.sql`, then
-   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0006_cloud_identities.sql`.
+   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0006_cloud_identities.sql`, then
+   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0007_cloud_quota_10.sql`, then
+   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0008_cloud_shares.sql`, then
+   `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0009_cloud_retired_handles.sql`.
    0006 removes columns an older Worker reads: on a live deployment either set
    `CLOUD_ENABLED` to `"false"` first, or deploy the matching Worker right after
    applying it (cloud requests fail with 503 in between; no data is lost).
@@ -194,9 +203,24 @@ a nonce CSP; their status code and a `data-result` code (`ok`, `linked`, `identi
 `invalid_oauth_state`, `identity_unavailable`, `provider_unavailable`,
 `cloud_unavailable`) never echo request or provider text.
 
-- At most **3 projects and 50,000,000 bytes per account**. Pending saves count.
+- At most **10 projects and 100,000,000 bytes per account** (migration 0007). Pending saves count.
+- **Share links** (migrations 0008 and 0009): `PUT /api/cloud/handle {handle}` sets the account's public
+  name (3 to 30 of `a-z0-9-`, no leading or trailing `-`, unique, reserved words refused);
+  changing it moves every link, and the old handle is retired: `cloud_retired_handles` keeps
+  every handle given up by a rename or an account deletion, and no other account can take it,
+  so a link already handed out can never be re-pointed (the account that gave it up may take
+  it back). `PUT /api/cloud/projects/:id/share {slug?}` shares one ready
+  project (slug 1 to 60 of the same characters, unique per owner, 10 random characters when
+  absent); `DELETE` on the same path stops it. `GET /api/share/:handle/:slug` is public and
+  read-only: it serves the snapshot only while the share, the ready project and a
+  non-deleting account all exist, with `Cache-Control: no-store` and `X-Robots-Tag: noindex`, at most 300 opens a minute per
+  network (IPv6 /64) and link (`SHARE_LIMIT` rate-limit binding; 429 beyond that). The app adds a robots `noindex`
+  meta tag while a share page is open.
+  Project and account deletion remove the share rows first. Share writes count toward the
+  daily write budget. The Worker's assets use single-page-application fallback so
+  `/<handle>/<slug>` loads the app shell.
 - A snapshot is at most **12 MiB**, matching the shared session contract. Thus
-  three currently supported snapshots may total less than the account cap.
+  seven full-size snapshots fit in the 100 MB account cap; smaller ones fill all ten slots.
 - Names are limited to 100 characters. No overwrite route: delete an old
   project and save a new one. The dialog confirms destructive actions.
 - At most **30 save reservations per provider identity per UTC day**. Each

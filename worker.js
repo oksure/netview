@@ -1,4 +1,4 @@
-import { handleCloud } from './cloud/worker.js';
+import { handleCloud, handleShare, signedInAccount } from './cloud/worker.js';
 import { clientPrefix } from './client-prefix.js';
 
 export { clientPrefix };
@@ -200,6 +200,11 @@ async function ask(request, env) {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     return json({ error: 'json_required' }, 415);
   }
+  // AI questions are for signed-in accounts. A self-hosted copy without accounts may open
+  // them to everyone with AI_REQUIRE_SIGN_IN="false"; any other value keeps the gate.
+  if (env.AI_REQUIRE_SIGN_IN !== 'false' && !(await signedInAccount(request, env))) {
+    return json({ error: 'sign_in_required' }, 401);
+  }
   const input = await readQuestion(request);
   if (input.error) return json({ error: input.error }, input.status);
   const plan = questionPlan(input.question);
@@ -295,6 +300,8 @@ export default {
     const path = new URL(request.url).pathname;
     if (path.startsWith('/api/cloud/')) return handleCloud(request, env);
     if (path === '/api/ask') return ask(request, env);
+    const shared = path.match(/^\/api\/share\/([^/]{1,64})\/([^/]{1,64})$/);
+    if (shared) return handleShare(request, env, shared[1], shared[2]);
     if (path === '/api' || path.startsWith('/api/')) return json({ error: 'not_found' }, 404);
     return env.ASSETS ? env.ASSETS.fetch(request) : json({ error: 'not_found' }, 404);
   },

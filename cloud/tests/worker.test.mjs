@@ -162,7 +162,7 @@ test('authenticated same-origin owner checks apply to every private read/write',
   await expect(await handleCloud(new Request('https://wrong.invalid/api/cloud/status'), env), 403);
   await expect(await call('/status', {headers: {Cookie: `${SESSION}=${'A'.repeat(43)}; ${SESSION}=${'A'.repeat(43)}`}}), 200);
   assert.equal((await (await call('/status', {user: null})).json()).account, null);
-  assert.deepEqual((await expect(await call('/status'), 200)).account, {provider: 'github', name: 'alice', deleting: false,
+  assert.deepEqual((await expect(await call('/status'), 200)).account, {provider: 'github', name: 'alice', handle: null, deleting: false,
     identities: [{provider: 'github', name: 'alice'}]});
   assert.equal(calls.length, before);
   assert.equal(new URL(request('/status').url).origin, ORIGIN);
@@ -189,14 +189,20 @@ test('private list/load/delete never accept a client owner, object key, or publi
   assert.equal(objects.has(`private/${owners.bob}/${b.id}.json`), true);
 });
 
-test('three-project quota is atomic, immutable, and counts incomplete uploads', async t => {
+test('ten-project quota is atomic, immutable, and counts incomplete uploads', async t => {
   const {save, call, db, env, owners, count} = await setup(t);
-  for (let index = 0; index < 3; index++) await expect(await save(), 201);
+  assert.deepEqual([LIMITS.projects, LIMITS.bytes], [10, 100_000_000]);
+  for (let index = 0; index < 10; index++) await expect(await save(), 201);
   await expect(await save(), 409, 'storage_quota');
   const rows = db.prepare('SELECT * FROM cloud_projects WHERE owner = ?').all(owners.alice);
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 10);
   assert.ok(rows.reduce((sum, row) => sum + row.bytes, 0) <= LIMITS.bytes);
   assert.throws(() => db.prepare('INSERT INTO cloud_projects VALUES (?, ?, ?, ?, ?, ?)').run(crypto.randomUUID(), owners.alice, 'overflow', 1, 'pending', timestamp()), /cloud_quota/);
+  // The byte bound sits at exactly 100 MB, in the trigger as well as in the Worker's INSERT.
+  const insert = (bytes, owner = owners.bob) => db.prepare('INSERT INTO cloud_projects VALUES (?, ?, ?, ?, ?, ?)').run(crypto.randomUUID(), owner, 'b', bytes, 'ready', timestamp());
+  for (let index = 0; index < 8; index++) insert(12_000_000);
+  insert(4_000_000);
+  assert.throws(() => insert(1), /cloud_quota/);
   assert.throws(() => db.prepare('UPDATE cloud_projects SET owner = ? WHERE id = ?').run(owners.bob, rows[0].id), /cloud_immutable/);
   assert.throws(() => db.prepare('INSERT INTO cloud_projects VALUES (?, ?, ?, ?, ?, ?)').run(crypto.randomUUID(), owners.bob, 'large', LIMITS.projectBytes + 1, 'pending', timestamp()));
   await expect(await call(`/projects/${rows[0].id}`, {method: 'PUT'}), 405);
@@ -204,7 +210,7 @@ test('three-project quota is atomic, immutable, and counts incomplete uploads', 
   env.CLOUD_BUCKET.put = async () => { throw new Error('offline fail'); };
   await expect(await save(), 503);
   await expect(await save(), 409, 'storage_quota');
-  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_projects WHERE owner = ?', owners.alice), 3);
+  assert.equal(count('SELECT COUNT(*) AS total FROM cloud_projects WHERE owner = ?', owners.alice), 10);
 });
 
 test('daily write reservations follow the provider identity across project/account deletion and recreation', async t => {
@@ -445,7 +451,7 @@ test('GitHub callback is one-time, cookie-bound, PKCE-bound and stores only the 
   await expectPage(await handleCloud(callbackRequest(flow), env), 400, 'invalid_oauth_state');
   assert.equal(calls.length, 2, 'state replay never reaches GitHub');
   const status = await handleCloud(fixture.request('/status', {headers: {Cookie: `${SESSION}=${sessionToken}`}}), env);
-  assert.deepEqual((await expect(status, 200)).account, {provider: 'github', name: 'github-owner', deleting: false,
+  assert.deepEqual((await expect(status, 200)).account, {provider: 'github', name: 'github-owner', handle: null, deleting: false,
     identities: [{provider: 'github', name: 'github-owner'}]});
 });
 
@@ -479,7 +485,7 @@ test('Google callback exchanges the code with PKCE and keeps only sub and displa
     .map(table => db.prepare(`SELECT * FROM ${table}`).all()));
   assert.doesNotMatch(everything, /owner@example|example\.invalid\/p\.png|ya29|offline\.fake/);
   const status = await handleCloud(fixture.request('/status', {headers: {Cookie: `${SESSION}=${token}`}}), env);
-  assert.deepEqual((await expect(status, 200)).account, {provider: 'google', name: 'Google Owner', deleting: false,
+  assert.deepEqual((await expect(status, 200)).account, {provider: 'google', name: 'Google Owner', handle: null, deleting: false,
     identities: [{provider: 'google', name: 'Google Owner'}]});
 });
 
@@ -693,7 +699,7 @@ test('unlinking removes one sign-in method, never the last, and keeps projects a
   assert.deepEqual(identitiesOf(db, owners.alice), ['google:g-alice']);
   const status = await expect(await call('/status'), 200);
   // The current session was opened through GitHub; it stays and is re-tagged to Google.
-  assert.deepEqual(status.account, {provider: 'google', name: 'Alice G', deleting: false, identities: [{provider: 'google', name: 'Alice G'}]});
+  assert.deepEqual(status.account, {provider: 'google', name: 'Alice G', handle: null, deleting: false, identities: [{provider: 'google', name: 'Alice G'}]});
   assert.equal(db.prepare('SELECT provider FROM cloud_sessions WHERE token = ?').get(await digest(fixture.tokens.alice)).provider, 'google');
   assert.equal((await expect(await call('/projects'), 200)).projects.length, 1, 'projects stay with the account');
   await expect(await call('/identities/github', {method: 'DELETE'}), 404, 'identity_not_found');
@@ -741,4 +747,118 @@ test('a newly linked identity starts the day at the account\'s highest write cou
   await expect(await call('/identities/github', {method: 'DELETE'}), 200);
   await expect(await save(), 409, 'account_busy_or_write_limit');
   assert.ok(owners.alice);
+});
+
+test('AI questions need a signed-in account unless the operator opens them', async t => {
+  const fixture = await setup(t), {env, tokens, db, owners} = fixture;
+  t.mock.method(globalThis, 'fetch', () => assert.fail('the gate answers before any upstream call'));
+  const {default: worker} = await import('../../worker.js');
+  const ask = (cookie, extra = {}) => worker.fetch(new Request(`${ORIGIN}/api/ask`, {method: 'POST', headers: {
+    Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: cookie}, body: '{"question":"Show neighbors"}'}), {...env, ...extra});
+  const usage = () => db.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name = 'ai_daily_usage'").get().n
+    ? db.prepare('SELECT COALESCE(SUM(reserved), 0) AS n FROM ai_daily_usage').get().n : 0;
+  for (const cookie of ['', `${SESSION}=${'Z'.repeat(43)}`, `${SESSION}=short`]) {
+    const result = await ask(cookie);
+    assert.equal(result.status, 401);
+    assert.deepEqual(await result.json(), {error: 'sign_in_required'});
+  }
+  assert.equal(usage(), 0, 'a signed-out request reserves no budget');
+  // A signed-in account passes the gate; with no key configured the next check answers.
+  const signed = await ask(`${SESSION}=${tokens.alice}`);
+  assert.equal(signed.status, 503);
+  assert.deepEqual(await signed.json(), {error: 'ai_unavailable'});
+  // An account being deleted, an expired session, or a site without accounts stays signed out.
+  db.prepare('UPDATE cloud_accounts SET deleting = 1 WHERE owner = ?').run(owners.bob);
+  assert.equal((await ask(`${SESSION}=${tokens.bob}`)).status, 401);
+  assert.equal((await ask(`${SESSION}=${tokens.alice}`, {CLOUD_ENABLED: 'false'})).status, 401);
+  db.prepare('UPDATE cloud_sessions SET expires = 0 WHERE owner = ?').run(owners.alice);
+  assert.equal((await ask(`${SESSION}=${tokens.alice}`)).status, 401);
+  // A self-hosted copy without accounts can open AI questions to everyone.
+  assert.equal((await ask('', {AI_REQUIRE_SIGN_IN: 'false', CLOUD_ENABLED: 'false'})).status, 503);
+});
+
+test('share links: a handle, a slug, read-only public access, and every way a link stops working', async t => {
+  const fixture = await setup(t), {db, env, owners, call, save} = fixture;
+  const {default: worker} = await import('../../worker.js');
+  const open = (handle, slug, method = 'GET') => worker.fetch(new Request(`${ORIGIN}/api/share/${handle}/${slug}`, {method}), env);
+  const id = (await expect(await save(), 201)).project.id;
+  // A share needs a handle first.
+  await expect(await call(`/projects/${id}/share`, {method: 'PUT', body: {slug: 'paper'}}), 409, 'handle_required');
+  for (const handle of ['ab', '-abc', 'abc-', 'ABC', 'a_b', 'x'.repeat(31)]) await expect(await call('/handle', {method: 'PUT', body: {handle}}), 400, 'invalid_handle');
+  for (const handle of ['api', 'assets', 'examples', 'docs', 'cdn-cgi']) await expect(await call('/handle', {method: 'PUT', body: {handle}}), 409, 'handle_taken');
+  await expect(await call('/handle', {method: 'PUT', body: {handle: 'alice', extra: 1}}), 400, 'invalid_handle');
+  assert.deepEqual(await expect(await call('/handle', {method: 'PUT', body: {handle: 'alice'}}), 200), {handle: 'alice'});
+  await expect(await call('/handle', {method: 'PUT', user: 'bob', body: {handle: 'alice'}}), 409, 'handle_taken');
+  assert.equal((await expect(await call('/status'), 200)).account.handle, 'alice');
+  // Cross-site writes are refused like every other cloud write.
+  await expect(await call('/handle', {method: 'PUT', body: {handle: 'alice2'}, headers: {Origin: 'https://attacker.invalid'}}), 403);
+  // Bob cannot share Alice's project.
+  await expect(await call('/handle', {method: 'PUT', user: 'bob', body: {handle: 'bob'}}), 200);
+  await expect(await call(`/projects/${id}/share`, {method: 'PUT', user: 'bob', body: {slug: 'stolen'}}), 404, 'project_not_found');
+  assert.throws(() => db.prepare("INSERT INTO cloud_shares VALUES (?, ?, 'x', 0)").run(id, owners.bob), /cloud_share_owner/);
+  // Custom slug; the public route serves the saved snapshot, uncached and unindexed.
+  for (const slug of ['', '-x', 'x-', 'Upper', 'a/b', 'x'.repeat(61)].filter(Boolean)) await expect(await call(`/projects/${id}/share`, {method: 'PUT', body: {slug}}), 400, 'invalid_slug');
+  assert.deepEqual(await expect(await call(`/projects/${id}/share`, {method: 'PUT', body: {slug: 'paper-2026'}}), 200), {share: {slug: 'paper-2026', handle: 'alice'}});
+  assert.equal((await expect(await call('/projects'), 200)).projects[0].share, 'paper-2026');
+  const opened = await open('alice', 'paper-2026');
+  assert.equal(opened.status, 200);
+  assert.match(opened.headers.get('Cache-Control'), /no-store/);
+  assert.match(opened.headers.get('X-Robots-Tag'), /noindex/);
+  assert.equal(decodeURIComponent(opened.headers.get('X-NetView-Name')), 'Private');
+  assert.equal(await opened.text(), fixture.objects.get(`private/${owners.alice}/${id}.json`));
+  assert.equal((await open('alice', 'paper-2026', 'POST')).status, 405);
+  for (const [handle, slug] of [['alice', 'nope'], ['bob', 'paper-2026'], ['ALICE', 'paper-2026'], ['al', 'paper-2026'], ['alice', '..']]) {
+    assert.equal((await open(handle, slug)).status, 404, `${handle}/${slug}`);
+  }
+  // A slug is unique per owner, not across owners.
+  const second = (await expect(await save('alice', 'Second'), 201)).project.id;
+  await expect(await call(`/projects/${second}/share`, {method: 'PUT', body: {slug: 'paper-2026'}}), 409, 'slug_taken');
+  const bobs = (await expect(await save('bob', 'Bob'), 201)).project.id;
+  await expect(await call(`/projects/${bobs}/share`, {method: 'PUT', user: 'bob', body: {slug: 'paper-2026'}}), 200);
+  // No slug: ten random characters.
+  const random = (await expect(await call(`/projects/${second}/share`, {method: 'PUT', body: {}}), 200)).share.slug;
+  assert.match(random, /^[a-z0-9]{10}$/);
+  assert.equal((await open('alice', random)).status, 200);
+  // Renaming the slug or the handle moves the link; the old address stops working.
+  await expect(await call(`/projects/${id}/share`, {method: 'PUT', body: {slug: 'renamed'}}), 200);
+  assert.equal((await open('alice', 'paper-2026')).status, 404);
+  assert.equal((await open('alice', 'renamed')).status, 200);
+  await expect(await call('/handle', {method: 'PUT', body: {handle: 'alice-lab'}}), 200);
+  assert.equal((await open('alice', 'renamed')).status, 404);
+  assert.equal((await open('alice-lab', 'renamed')).status, 200);
+  // A handle given up is never handed to someone else, so an old link cannot be re-pointed;
+  // the account that gave it up may take it back.
+  await expect(await call('/handle', {method: 'PUT', user: 'bob', body: {handle: 'alice'}}), 409, 'handle_taken');
+  assert.equal((await expect(await call('/status', {user: 'bob'}), 200)).account.handle, 'bob');
+  assert.deepEqual(await expect(await call('/handle', {method: 'PUT', body: {handle: 'alice'}}), 200), {handle: 'alice'});
+  await expect(await call('/handle', {method: 'PUT', user: 'bob', body: {handle: 'alice-lab'}}), 409, 'handle_taken');
+  assert.deepEqual(await expect(await call('/handle', {method: 'PUT', body: {handle: 'alice-lab'}}), 200), {handle: 'alice-lab'});
+  assert.deepEqual(db.prepare('SELECT handle, owner FROM cloud_retired_handles ORDER BY handle').all().map(row => ({...row})),
+    [{handle: 'alice', owner: owners.alice}]);
+  assert.deepEqual(await expect(await call('/handle', {method: 'PUT', body: {handle: 'alice-lab'}}), 200), {handle: 'alice-lab'});
+  // Stopping the share, deleting the project, or deleting the account each close the link.
+  await expect(await call(`/projects/${id}/share`, {method: 'DELETE'}), 200);
+  assert.equal((await open('alice-lab', 'renamed')).status, 404);
+  await expect(await call(`/projects/${second}`, {method: 'DELETE'}), 200);
+  assert.equal((await open('alice-lab', random)).status, 404);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_shares WHERE owner = ?').get(owners.alice).n, 0);
+  assert.equal((await open('bob', 'paper-2026')).status, 200);
+  db.prepare('UPDATE cloud_accounts SET deleting = 1 WHERE owner = ?').run(owners.bob);
+  assert.equal((await open('bob', 'paper-2026')).status, 404, 'an account being deleted shares nothing');
+  db.prepare('UPDATE cloud_accounts SET deleting = 0 WHERE owner = ?').run(owners.bob);
+  await expect(await call('/account', {method: 'DELETE', user: 'bob'}), 200);
+  assert.equal((await open('bob', 'paper-2026')).status, 404);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cloud_shares').get().n, 0);
+  // A deleted account's handle stays retired for everyone.
+  assert.equal(db.prepare("SELECT owner FROM cloud_retired_handles WHERE handle = 'bob'").get().owner, null);
+  await expect(await call('/handle', {method: 'PUT', body: {handle: 'bob'}}), 409, 'handle_taken');
+  // Opening a link is rate-limited per client when the SHARE_LIMIT binding is present.
+  const keys = [];
+  const limited = {...env, SHARE_LIMIT: {async limit({key}) { keys.push(key); return {success: false}; }}};
+  const refused = await worker.fetch(new Request(`${ORIGIN}/api/share/alice-lab/renamed`, {headers: {'CF-Connecting-IP': '203.0.113.9'}}), limited);
+  assert.equal(refused.status, 429);
+  assert.equal(refused.headers.get('Retry-After'), '60');
+  assert.deepEqual(keys, ['203.0.113.9|alice-lab/renamed']);
+  // With accounts off, no share is served.
+  assert.equal((await worker.fetch(new Request(`${ORIGIN}/api/share/alice-lab/renamed`), {...env, CLOUD_ENABLED: 'false'})).status, 404);
 });

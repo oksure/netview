@@ -8,6 +8,6 @@ export function sampleView(hash,catalog){
 export function sampleLink(location,entry,id,scope){
   if(!entry?.graph.nodes.some(n=>n.id===id))throw Error('공개 예제만 주소로 공유할 수 있습니다.')
   const url=new URL(location.href)
-  url.search='';url.hash=new URLSearchParams({sample:entry.key,node:id,scope}).toString()
+  url.pathname='/';url.search='';url.hash=new URLSearchParams({sample:entry.key,node:id,scope}).toString()
   return url.href
 }

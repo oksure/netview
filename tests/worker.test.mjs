@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import worker, { clientPrefix } from '../worker.js';
@@ -95,6 +95,8 @@ function setup(t, response = '{"op":"neighbors"}', initialSchema = schema) {
     return transport.respond(input);
   });
   const env = {
+    // The AI pipeline tests run without accounts; the sign-in gate has its own test.
+    AI_REQUIRE_SIGN_IN: 'false',
     NETVIEW_OPENROUTER_KEY: KEY,
     DB: {
       prepare(sql) {
@@ -445,7 +447,7 @@ test('missing dedicated key or D1 and D1 failures fail closed before fetch', asy
   for (const incomplete of [{}, { DB: env.DB }, { NETVIEW_OPENROUTER_KEY: KEY },
     ...[null, '', '  ', 42].map(key => ({ ...env, NETVIEW_OPENROUTER_KEY: key })),
     { DB: env.DB, OPENROUTER_API_KEY: 'wrong-key', AI: { run() { assert.fail('legacy fallback'); } } }]) {
-    await expectJson(await worker.fetch(request(), incomplete), 503, { error: 'ai_unavailable' });
+    await expectJson(await worker.fetch(request(), { AI_REQUIRE_SIGN_IN: 'false', ...incomplete }), 503, { error: 'ai_unavailable' });
   }
   assert.equal(statements.length, 0);
   for (const broken of [
@@ -831,8 +833,35 @@ test('migration 0006 moves identities to cloud_identities, keeps every row and e
     .map(r => [r.type, r.name, r.sql.replace(/--.*$/gm, '').replace(/[\s"]+/g, '')]);
   const fresh = new DatabaseSync(':memory:');
   fresh.exec(schema);
-  assert.deepEqual(shape(db), shape(fresh), 'schema.sql equals 0005 followed by 0006');
+  // Every later migration applies on top, and the result is exactly schema.sql.
+  for (const name of (await readdir(new URL('../migrations/', import.meta.url))).filter(n => n >= '0007').sort()) db.exec(await read(name));
+  assert.deepEqual(shape(db), shape(fresh), 'schema.sql equals 0005 followed by 0006 and later migrations');
   db.close(); fresh.close();
+});
+
+test('migration 0007 raises the quota to 10 projects and 100 MB without touching rows', async () => {
+  const read = name => readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec(legacySchema);
+  for (const name of ['0002_daily_cap_1000.sql', '0003_client_cap.sql', '0004_client_cap_500.sql', '0005_cloud_accounts.sql', '0006_cloud_identities.sql']) db.exec(await read(name));
+  const owner = crypto.randomUUID();
+  db.prepare('INSERT INTO cloud_accounts (owner) VALUES (?)').run(owner);
+  const add = bytes => db.prepare("INSERT INTO cloud_projects VALUES (?, ?, 'p', ?, 'ready', 0)").run(crypto.randomUUID(), owner, bytes);
+  for (let i = 0; i < 3; i++) add(1000);
+  assert.throws(() => add(1000), /cloud_quota/, 'the old trigger stops at 3');
+  const before = JSON.stringify(db.prepare('SELECT * FROM cloud_projects ORDER BY id').all());
+  db.exec(await read('0007_cloud_quota_10.sql'));
+  assert.equal(JSON.stringify(db.prepare('SELECT * FROM cloud_projects ORDER BY id').all()), before);
+  for (let i = 0; i < 7; i++) add(1000);
+  assert.throws(() => add(1000), /cloud_quota/, 'the eleventh project is refused');
+  const other = crypto.randomUUID();
+  db.prepare('INSERT INTO cloud_accounts (owner) VALUES (?)').run(other);
+  const big = bytes => db.prepare("INSERT INTO cloud_projects VALUES (?, ?, 'p', ?, 'ready', 0)").run(crypto.randomUUID(), other, bytes);
+  for (let i = 0; i < 8; i++) big(12_000_000);
+  big(4_000_000);
+  assert.throws(() => big(1), /cloud_quota/, 'one byte over 100 MB is refused');
+  db.close();
 });
 
 test('fresh schema and the migrated table share the same 500 bound', async () => {

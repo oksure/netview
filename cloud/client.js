@@ -25,7 +25,11 @@ export async function saveCloud(name, {graph, view}) {
 
 export async function loadCloud(id) {
   if (!UUID.test(id)) throw new Error('Invalid project.');
-  const result = await cloudRequest(`/projects/${id}`);
+  return readSnapshot(await cloudRequest(`/projects/${id}`));
+}
+
+// Same limits and checks for a private project and a shared one: the bytes are untrusted.
+async function readSnapshot(result) {
   if (result.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
       (result.headers.has('Content-Length') && Number(result.headers.get('Content-Length')) > MAX_SESSION_BYTES)) {
     await result.body?.cancel();
@@ -79,4 +83,50 @@ export async function startSignIn(provider, {link = false} = {}) {
 export async function unlinkIdentity(provider) {
   if (!PROVIDER_NAMES.includes(provider)) throw new Error('Unknown provider.');
   return cloudRequest(`/identities/${provider}`, {method: 'DELETE'});
+}
+
+export const HANDLE = /^(?=.{3,30}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+export const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/;
+
+// The address a share link opens, or null when the path is not one.
+export function sharePath(pathname) {
+  const match = /^\/([^/]+)\/([^/]+)\/?$/.exec(pathname);
+  return match && HANDLE.test(match[1]) && SLUG.test(match[2]) ? {handle: match[1], slug: match[2]} : null;
+}
+
+export function shareUrl(origin, handle, slug) {
+  if (!HANDLE.test(handle) || !SLUG.test(slug)) throw new Error('Invalid share link.');
+  return `${origin}/${handle}/${slug}`;
+}
+
+// A readable handle suggestion from the display name; the user can change it.
+export function suggestHandle(name) {
+  const base = String(name ?? '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30).replace(/-+$/g, '');
+  return HANDLE.test(base) ? base : '';
+}
+
+export async function setHandle(handle) {
+  if (!HANDLE.test(handle)) throw new Error('Invalid handle.');
+  return (await cloudRequest('/handle', {method: 'PUT', body: JSON.stringify({handle})})).json();
+}
+
+export async function shareProject(id, slug = '') {
+  if (!UUID.test(id) || (slug && !SLUG.test(slug))) throw new Error('Invalid share.');
+  return (await cloudRequest(`/projects/${id}/share`, {method: 'PUT', body: JSON.stringify(slug ? {slug} : {})})).json();
+}
+
+export async function unshareProject(id) {
+  if (!UUID.test(id)) throw new Error('Invalid project.');
+  return cloudRequest(`/projects/${id}/share`, {method: 'DELETE'});
+}
+
+// Public and read-only: no cookie is needed or sent.
+export async function loadShare(handle, slug) {
+  if (!HANDLE.test(handle) || !SLUG.test(slug)) throw new Error('Invalid share link.');
+  const result = await fetch(`/api/share/${handle}/${slug}`, {credentials: 'omit', cache: 'no-store', redirect: 'error',
+    signal: AbortSignal.timeout(30000)});
+  if (!result.ok) { const error = new Error('Share unavailable.'); error.status = result.status; throw error; }
+  let name = '';
+  try { name = decodeURIComponent(result.headers.get('X-NetView-Name') ?? '').slice(0, 100); } catch { /* keep empty */ }
+  return {name, session: await readSnapshot(result)};
 }

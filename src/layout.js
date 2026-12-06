@@ -199,10 +199,11 @@ export function visibleLabelIds(nodes, scale, measure, priority = new Set()) {
   return visible
 }
 
-export function geometryFitsViewport(nodes, width, height, scale, project) {
+export function geometryFitsViewport(nodes, width, height, scale, project, insets = {top: 0, right: 0, bottom: 0, left: 0}) {
   return nodes.every(node => {
     const {x, y} = project(node.x, node.y)
     const radius = (Number(node.size ?? 5) + 3) * scale + 4
-    return Number.isFinite(x) && Number.isFinite(y) && x - radius >= 0 && x + radius <= width && y - radius >= 0 && y + radius <= height
+    return Number.isFinite(x) && Number.isFinite(y) && x - radius >= insets.left && x + radius <= width - insets.right &&
+      y - radius >= insets.top && y + radius <= height - insets.bottom
   })
 }

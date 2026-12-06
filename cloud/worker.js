@@ -1,9 +1,9 @@
 // Optional, native Worker subrouter. It shares the service D1 (`DB`) through its own
-// cloud_* tables (migrations 0005 and 0006) and never reads the inference
+// cloud_* tables (migrations 0005 to 0009) and never reads the inference
 // tables or the inference key; it shares only NETVIEW_CLIENT_SALT for client keys. It stays off unless CLOUD_ENABLED is exactly "true".
 import {clientPrefix} from '../client-prefix.js';
 
-export const LIMITS = Object.freeze({projects: 3, bytes: 50_000_000, projectBytes: 12 * 1024 * 1024, writesPerDay: 30,
+export const LIMITS = Object.freeze({projects: 10, bytes: 100_000_000, projectBytes: 12 * 1024 * 1024, writesPerDay: 30,
   pendingFlows: 1000, pendingPerClient: 30});
 const PREFIX = '/api/cloud';
 const SESSION = '__Host-netview-cloud';
@@ -16,6 +16,14 @@ const CODE = /^[A-Za-z0-9._~/+-]{1,512}$/;
 const CLIENT_ID = /^[A-Za-z0-9._-]{1,100}$/;
 const OAUTH_ROUTE = /^\/api\/cloud\/oauth\/([a-z]{1,20})\/(start|link|callback)$/;
 const IDENTITY_ROUTE = /^\/api\/cloud\/identities\/([a-z]{1,20})$/;
+// Share links are /<handle>/<slug>. Both are lower-case a-z, 0-9 and inner '-'.
+export const HANDLE = /^(?=.{3,30}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+export const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/;
+// First path segments the site itself uses, or may use, are never handles.
+const RESERVED = new Set(['api', 'assets', 'about', 'docs', 'doc', 'examples', 'samples', 'share', 'shares', 'admin', 'root',
+  'netview', 'login', 'logout', 'signin', 'signout', 'settings', 'account', 'accounts', 'help', 'static', 'public', 'favicon',
+  'index', 'www', 'null', 'undefined', 'dataset-notices', 'privacy', 'terms', 'about-html', 'self-host', 'github',
+  'cdn-cgi']);
 const encoder = new TextEncoder();
 
 class Failure extends Error {
@@ -153,11 +161,21 @@ async function jsonBody(request, max) {
 async function auth(request, env) {
   const token = cookies(request, SESSION);
   if (!TOKEN.test(token)) fail(401, 'sign_in_required');
-  const session = await env.DB.prepare(`SELECT a.owner, a.deleting, s.provider
+  const session = await env.DB.prepare(`SELECT a.owner, a.deleting, a.handle, s.provider
     FROM cloud_sessions s JOIN cloud_accounts a ON a.owner = s.owner WHERE s.token = ? AND s.expires > ?`)
     .bind(await hash(token), now()).first();
   if (!session) fail(401, 'sign_in_required');
   return session;
+}
+
+// For other routes (AI questions): the signed-in, not-deleting account, or null. Never throws;
+// a missing cloud configuration or a database error counts as signed out.
+export async function signedInAccount(request, env) {
+  if (!cloudConfigured(env)) return null;
+  try {
+    const session = await auth(request, env);
+    return session.deleting ? null : session;
+  } catch { return null; }
 }
 
 async function identitiesOf(env, owner) {
@@ -359,8 +377,8 @@ async function projects(request, env, account, id) {
   if (account.deleting) fail(409, 'account_deleting');
   if (id && !UUID.test(id)) fail(404, 'project_not_found');
   if (!id && request.method === 'GET') {
-    const rows = await db.prepare('SELECT id, name, bytes, state, created FROM cloud_projects WHERE owner = ? ORDER BY created DESC, id')
-      .bind(owner).all();
+    const rows = await db.prepare(`SELECT p.id, p.name, p.bytes, p.state, p.created, s.slug AS share FROM cloud_projects p
+      LEFT JOIN cloud_shares s ON s.project = p.id WHERE p.owner = ? ORDER BY p.created DESC, p.id`).bind(owner).all();
     return response({projects: rows.results, limits: LIMITS});
   }
   if (!id && request.method === 'POST') {
@@ -377,8 +395,8 @@ async function projects(request, env, account, id) {
       const project = crypto.randomUUID(), timestamp = now();
       const reserved = await db.prepare(`INSERT INTO cloud_projects (id, owner, name, bytes, state, created)
         SELECT ?, ?, ?, ?, 'pending', ? WHERE
-        (SELECT COUNT(*) FROM cloud_projects WHERE owner = ?) < 3 AND
-        (SELECT COALESCE(SUM(bytes), 0) FROM cloud_projects WHERE owner = ?) + ? <= 50000000 RETURNING id`)
+        (SELECT COUNT(*) FROM cloud_projects WHERE owner = ?) < ${LIMITS.projects} AND
+        (SELECT COALESCE(SUM(bytes), 0) FROM cloud_projects WHERE owner = ?) + ? <= ${LIMITS.bytes} RETURNING id`)
         .bind(project, owner, input.name.trim(), size, timestamp, owner, owner, size).first();
       if (!reserved) fail(409, 'storage_quota');
       const object = await env.CLOUD_BUCKET.put(keyFor(owner, project), source, {httpMetadata: {contentType: 'application/json'}});
@@ -401,6 +419,8 @@ async function projects(request, env, account, id) {
         'Content-Disposition': 'attachment; filename="network-session.json"', 'Cross-Origin-Resource-Policy': 'same-origin'}});
     }
     return mutate(env, account, false, async () => {
+      // The share goes first: a deleted project must never stay reachable by its link.
+      await db.prepare('DELETE FROM cloud_shares WHERE project = ? AND owner = ?').bind(id, owner).run();
       await env.CLOUD_BUCKET.delete(keyFor(owner, id));
       await db.prepare('DELETE FROM cloud_projects WHERE id = ? AND owner = ?').bind(id, owner).run();
       return response({deleted: true});
@@ -409,10 +429,108 @@ async function projects(request, env, account, id) {
   fail(405, 'method_not_allowed');
 }
 
+async function setHandle(request, env, account) {
+  if (account.deleting) fail(409, 'account_deleting');
+  const input = await jsonBody(request, 1024);
+  const handle = typeof input?.handle === 'string' ? input.handle.trim() : '';
+  if (!input || typeof input !== 'object' || Object.keys(input).join() !== 'handle' || !HANDLE.test(handle)) fail(400, 'invalid_handle');
+  if (RESERVED.has(handle)) fail(409, 'handle_taken');
+  const db = env.DB, owner = account.owner;
+  return mutate(env, account, true, async () => {
+    // One transaction: take the new handle only if no other account holds it now or ever
+    // gave it up, and retire the old one so nobody else can claim its links later.
+    const previous = (await db.prepare('SELECT handle FROM cloud_accounts WHERE owner = ?').bind(owner).first())?.handle ?? null;
+    if (previous === handle) return response({handle});
+    await db.batch([
+      db.prepare(`UPDATE cloud_accounts SET handle = ? WHERE owner = ?
+        AND NOT EXISTS (SELECT 1 FROM cloud_accounts WHERE handle = ? AND owner != ?)
+        AND NOT EXISTS (SELECT 1 FROM cloud_retired_handles WHERE handle = ? AND (owner IS NULL OR owner != ?))`)
+        .bind(handle, owner, handle, owner, handle, owner),
+      db.prepare(`INSERT INTO cloud_retired_handles (handle, owner, retired)
+        SELECT ?, ?, ? WHERE ? IS NOT NULL AND EXISTS (SELECT 1 FROM cloud_accounts WHERE owner = ? AND handle = ?)
+        ON CONFLICT(handle) DO NOTHING`).bind(previous, owner, now(), previous, owner, handle),
+      db.prepare(`DELETE FROM cloud_retired_handles WHERE handle = ? AND owner = ?
+        AND EXISTS (SELECT 1 FROM cloud_accounts WHERE owner = ? AND handle = ?)`).bind(handle, owner, owner, handle),
+    ]);
+    const row = await db.prepare('SELECT handle FROM cloud_accounts WHERE owner = ?').bind(owner).first();
+    if (row?.handle !== handle) fail(409, 'handle_taken');
+    return response({handle});
+  });
+}
+
+// Shares a saved project at /<handle>/<slug>, or changes its slug. Without a slug the link
+// gets 10 random characters. Anyone with the link can open the project read-only.
+async function share(request, env, account, id) {
+  const db = env.DB, owner = account.owner;
+  if (account.deleting) fail(409, 'account_deleting');
+  if (!UUID.test(id)) fail(404, 'project_not_found');
+  if (request.method === 'DELETE') {
+    return mutate(env, account, false, async () => {
+      await db.prepare('DELETE FROM cloud_shares WHERE project = ? AND owner = ?').bind(id, owner).run();
+      return response({unshared: true});
+    });
+  }
+  if (request.method !== 'PUT') fail(405, 'method_not_allowed');
+  const input = await jsonBody(request, 1024);
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'slug') ||
+      (input.slug !== undefined && input.slug !== null && typeof input.slug !== 'string')) fail(400, 'invalid_slug');
+  const wanted = (input.slug ?? '').trim();
+  const slug = wanted || [...crypto.getRandomValues(new Uint8Array(10))].map(byte => '0123456789abcdefghijklmnopqrstuvwxyz'[byte % 36]).join('');
+  if (!SLUG.test(slug)) fail(400, 'invalid_slug');
+  if (!account.handle) fail(409, 'handle_required');
+  return mutate(env, account, true, async () => {
+    const project = await db.prepare("SELECT id FROM cloud_projects WHERE id = ? AND owner = ? AND state = 'ready'").bind(id, owner).first();
+    if (!project) fail(404, 'project_not_found');
+    const taken = await db.prepare('SELECT 1 AS found FROM cloud_shares WHERE owner = ? AND slug = ? AND project != ?').bind(owner, slug, id).first();
+    if (taken) fail(409, 'slug_taken');
+    await db.prepare(`INSERT INTO cloud_shares (project, owner, slug, created) VALUES (?, ?, ?, ?)
+      ON CONFLICT(project) DO UPDATE SET slug = excluded.slug`).bind(id, owner, slug, now()).run();
+    return response({share: {slug, handle: account.handle}});
+  });
+}
+
+// Public, read-only. Answers only for a live share of a ready project of a live account.
+export async function handleShare(request, env, handle, slug) {
+  const headers = {'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff'};
+  if (!cloudConfigured(env)) return response({error: 'not_found'}, 404, headers);
+  if (!['GET', 'HEAD'].includes(request.method)) return response({error: 'method_not_allowed'}, 405, {...headers, Allow: 'GET, HEAD'});
+  if (!HANDLE.test(handle) || !SLUG.test(slug)) return response({error: 'share_not_found'}, 404, headers);
+  // Each open reads D1 and streams the project from R2, so one client gets a bounded rate.
+  // SHARE_LIMIT is a Workers rate-limit binding; a self-hosted copy without it is unlimited.
+  if (env.SHARE_LIMIT) {
+    // Per network (IPv6 /64, like the sign-in limit) and per link, so one class opening a
+    // teacher's link does not use up the budget for every other link.
+    const address = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const client = clientPrefix(address) || address;
+    const {success} = await env.SHARE_LIMIT.limit({key: `${client}|${handle}/${slug}`}).catch(() => ({success: true}));
+    if (!success) return response({error: 'rate_limited'}, 429, {...headers, 'Retry-After': '60'});
+  }
+  try {
+    const row = await env.DB.prepare(`SELECT p.id, p.owner, p.bytes, p.name FROM cloud_shares s
+      JOIN cloud_accounts a ON a.owner = s.owner JOIN cloud_projects p ON p.id = s.project AND p.owner = s.owner
+      WHERE a.handle = ? AND s.slug = ? AND a.deleting = 0 AND p.state = 'ready'`).bind(handle, slug).first();
+    if (!row) return response({error: 'share_not_found'}, 404, headers);
+    const object = await env.CLOUD_BUCKET.get(keyFor(row.owner, row.id));
+    if (!object || object.size !== row.bytes) return response({error: 'storage_unavailable'}, 503, headers);
+    return new Response(request.method === 'HEAD' ? null : object.body, {headers: {...headers,
+      'Content-Type': 'application/json; charset=utf-8', 'Content-Length': String(row.bytes),
+      'Cross-Origin-Resource-Policy': 'same-origin', 'X-NetView-Name': encodeURIComponent(row.name)}});
+  } catch {
+    return response({error: 'cloud_unavailable'}, 503, headers);
+  }
+}
+
 async function deleteAccount(env, account) {
   const owner = account.owner;
   return mutate(env, account, false, async () => {
-    await env.DB.prepare('UPDATE cloud_accounts SET deleting = 1 WHERE owner = ?').bind(owner).run();
+    // Deleting closes every share link at once, before any object is removed.
+    // Its handle, and any it gave up before, stay retired for good.
+    await env.DB.batch([env.DB.prepare('UPDATE cloud_accounts SET deleting = 1 WHERE owner = ?').bind(owner),
+      env.DB.prepare('DELETE FROM cloud_shares WHERE owner = ?').bind(owner),
+      env.DB.prepare(`INSERT INTO cloud_retired_handles (handle, owner, retired)
+        SELECT handle, NULL, ? FROM cloud_accounts WHERE owner = ? AND handle IS NOT NULL
+        ON CONFLICT(handle) DO UPDATE SET owner = NULL`).bind(now(), owner),
+      env.DB.prepare('UPDATE cloud_retired_handles SET owner = NULL WHERE owner = ?').bind(owner)]);
     const rows = await env.DB.prepare('SELECT id FROM cloud_projects WHERE owner = ?').bind(owner).all();
     // Keep *all* metadata until every private deletion succeeds, so a partial
     // failure can be retried. Never use bucket-wide list/delete or client keys.
@@ -458,7 +576,7 @@ export async function handleCloud(request, env) {
     if (path === `${PREFIX}/status` && request.method === 'GET') {
       const linked = await identitiesOf(env, account.owner);
       const current = linked.find(item => item.provider === account.provider) ?? linked[0];
-      return response({enabled: true, providers, account: {provider: current?.provider ?? account.provider, name: current?.display_name ?? '',
+      return response({enabled: true, providers, account: {provider: current?.provider ?? account.provider, name: current?.display_name ?? '', handle: account.handle ?? null,
         deleting: Boolean(account.deleting), identities: linked.map(item => ({provider: item.provider, name: item.display_name}))},
         limits: LIMITS});
     }
@@ -469,6 +587,9 @@ export async function handleCloud(request, env) {
       return response({signedOut: true}, 200, {'Set-Cookie': cookie(SESSION, '', 0)});
     }
     if (path === `${PREFIX}/account` && request.method === 'DELETE') return await deleteAccount(env, account);
+    if (path === `${PREFIX}/handle` && request.method === 'PUT') return await setHandle(request, env, account);
+    const shareRoute = path.match(/^\/api\/cloud\/projects\/([^/]+)\/share$/);
+    if (shareRoute) return await share(request, env, account, shareRoute[1]);
     const match = path.match(/^\/api\/cloud\/projects(?:\/([^/]+))?$/);
     if (match) return await projects(request, env, account, match[1]);
     return response({error: 'not_found'}, 404);

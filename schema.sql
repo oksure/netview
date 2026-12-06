@@ -26,8 +26,12 @@ CREATE TABLE IF NOT EXISTS ai_client_usage (
 CREATE TABLE IF NOT EXISTS cloud_accounts (
   owner TEXT PRIMARY KEY NOT NULL CHECK (length(owner) = 36),
   deleting INTEGER NOT NULL DEFAULT 0 CHECK (deleting IN (0, 1)),
-  mutation TEXT
+  mutation TEXT,
+  -- Public name in share links (migration 0008); NULL until the owner picks one.
+  handle TEXT CHECK (handle IS NULL OR (length(handle) BETWEEN 3 AND 30
+    AND handle NOT GLOB '*[^a-z0-9-]*' AND handle NOT GLOB '-*' AND handle NOT GLOB '*-'))
 ) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS cloud_accounts_handle ON cloud_accounts(handle);
 
 CREATE TABLE IF NOT EXISTS cloud_identities (
   provider TEXT NOT NULL CHECK (provider IN ('github', 'google')),
@@ -80,8 +84,8 @@ CREATE INDEX IF NOT EXISTS cloud_projects_owner ON cloud_projects(owner);
 
 CREATE TRIGGER IF NOT EXISTS cloud_project_quota BEFORE INSERT ON cloud_projects
 BEGIN
-  SELECT CASE WHEN (SELECT COUNT(*) FROM cloud_projects WHERE owner = NEW.owner) >= 3
-    OR (SELECT COALESCE(SUM(bytes), 0) FROM cloud_projects WHERE owner = NEW.owner) + NEW.bytes > 50000000
+  SELECT CASE WHEN (SELECT COUNT(*) FROM cloud_projects WHERE owner = NEW.owner) >= 10
+    OR (SELECT COALESCE(SUM(bytes), 0) FROM cloud_projects WHERE owner = NEW.owner) + NEW.bytes > 100000000
     THEN RAISE(ABORT, 'cloud_quota') END;
 END;
 CREATE TRIGGER IF NOT EXISTS cloud_project_immutable BEFORE UPDATE OF owner, id, bytes ON cloud_projects
@@ -92,3 +96,29 @@ CREATE TRIGGER IF NOT EXISTS cloud_identity_immutable BEFORE UPDATE OF provider,
 BEGIN
   SELECT RAISE(ABORT, 'cloud_immutable');
 END;
+
+-- One share link per project; the slug is unique per owner (migration 0008).
+CREATE TABLE IF NOT EXISTS cloud_shares (
+  project TEXT PRIMARY KEY NOT NULL REFERENCES cloud_projects(id) ON DELETE CASCADE,
+  owner TEXT NOT NULL REFERENCES cloud_accounts(owner) ON DELETE CASCADE,
+  slug TEXT NOT NULL CHECK (length(slug) BETWEEN 1 AND 60 AND slug NOT GLOB '*[^a-z0-9-]*'),
+  created INTEGER NOT NULL,
+  UNIQUE (owner, slug)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS cloud_share_owner BEFORE INSERT ON cloud_shares
+BEGIN
+  SELECT CASE WHEN (SELECT owner FROM cloud_projects WHERE id = NEW.project) IS NOT NEW.owner
+    THEN RAISE(ABORT, 'cloud_share_owner') END;
+END;
+CREATE TRIGGER IF NOT EXISTS cloud_share_immutable BEFORE UPDATE OF project, owner ON cloud_shares
+BEGIN
+  SELECT RAISE(ABORT, 'cloud_immutable');
+END;
+
+-- Handles given up by a rename or account deletion; never handed to another account (migration 0009).
+CREATE TABLE IF NOT EXISTS cloud_retired_handles (
+  handle TEXT PRIMARY KEY NOT NULL CHECK (length(handle) BETWEEN 3 AND 30
+    AND handle NOT GLOB '*[^a-z0-9-]*' AND handle NOT GLOB '-*' AND handle NOT GLOB '*-'),
+  owner TEXT,
+  retired INTEGER NOT NULL
+) STRICT;
