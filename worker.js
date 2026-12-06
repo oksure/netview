@@ -6,7 +6,7 @@ const COMPLETIONS_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DAILY_CAP = 1000;
 // Per-network daily cap so one client cannot spend the shared budget. A class behind one
 // campus NAT shares an address, so the cap is generous; IPv6 is counted per /64.
-const CLIENT_CAP = 200;
+const CLIENT_CAP = 500;
 const MAX_BODY_BYTES = 4096;
 const MAX_QUESTION_LENGTH = 500;
 

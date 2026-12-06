@@ -694,12 +694,14 @@ test('one network stops at the client cap while another keeps the shared budget'
   const [row] = db.prepare('SELECT * FROM ai_client_usage').all();
   assert.equal(row.day, day);
   assert.match(row.client, /^[0-9a-f]{64}$/u);
-  db.prepare('UPDATE ai_client_usage SET reserved = 200').run();
+  db.prepare('UPDATE ai_client_usage SET reserved = 499').run();
+  await expectJson(await worker.fetch(fromIp('203.0.113.9'), env), 200, { op: 'neighbors' });
+  assert.equal(db.prepare('SELECT reserved FROM ai_client_usage').get().reserved, 500, 'the 500th question is allowed');
   const blocked = await worker.fetch(fromIp('203.0.113.9'), env);
   await expectJson(blocked, 429, { error: 'client_limit_reached' });
   assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
-  assert.equal(calls.length, 1, 'blocked client never reaches the model');
-  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, 1, 'blocked client spends no shared budget');
+  assert.equal(calls.length, 2, 'blocked client never reaches the model');
+  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, 2, 'blocked client spends no shared budget');
   await expectJson(await worker.fetch(fromIp('198.51.100.7'), env), 200, { op: 'neighbors' });
   await expectJson(await worker.fetch(fromIp('2001:db8:1:2::5'), env), 200, { op: 'neighbors' });
   await expectJson(await worker.fetch(fromIp('2001:db8:1:2::6'), env), 200, { op: 'neighbors' });
@@ -727,3 +729,23 @@ test('migration 0003 adds the client table to an existing database', async () =>
   assert.throws(() => db.prepare('INSERT INTO ai_client_usage VALUES (?, ?, ?)').run('2026-12-06', 'a'.repeat(64), 201));
   db.close();
 });
+
+test('migration 0004 widens the client cap to 500 and keeps current rows', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(legacySchema.replace('BETWEEN 1 AND 40', 'BETWEEN 1 AND 1000'));
+  db.exec(await readFile(new URL('../migrations/0003_client_cap.sql', import.meta.url), 'utf8'));
+  db.prepare('INSERT INTO ai_client_usage VALUES (?, ?, ?)').run('2026-12-06', 'a'.repeat(64), 200);
+  db.exec(await readFile(new URL('../migrations/0004_client_cap_500.sql', import.meta.url), 'utf8'));
+  assert.deepEqual(db.prepare('SELECT * FROM ai_client_usage').all().map(r => ({ ...r })),
+    [{ day: '2026-12-06', client: 'a'.repeat(64), reserved: 200 }]);
+  db.prepare('UPDATE ai_client_usage SET reserved = 500').run();
+  assert.throws(() => db.prepare('UPDATE ai_client_usage SET reserved = 501').run());
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE name = 'ai_client_usage_500'").get().n, 0);
+  db.close();
+});
+
+test('fresh schema and the migrated table share the same 500 bound', async () => {
+  assert.match(schema, /reserved BETWEEN 1 AND 500\)/u);
+  assert.match(await readFile(new URL('../migrations/0004_client_cap_500.sql', import.meta.url), 'utf8'), /reserved BETWEEN 1 AND 500\)/u);
+});
+
