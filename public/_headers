@@ -2,4 +2,4 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: DENY
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://umami.hwpark.net; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com https://umami.hwpark.net; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://umami.hwpark.net; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://umami.hwpark.net; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
