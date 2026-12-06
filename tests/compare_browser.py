@@ -52,7 +52,7 @@ server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({url:'http://127.0.0.
 
 
 def check_width(page):
-  assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "page overflow"
+  assert page.evaluate("() => [...document.querySelectorAll('body *')].every(e=>{const r=e.getBoundingClientRect();if(!r.width||(r.left>=-1&&r.right<=innerWidth+1))return true;for(let a=e.parentElement;a&&a!==document.body;a=a.parentElement){if(getComputedStyle(a).overflowX!=='visible'){const q=a.getBoundingClientRect();return q.left>=-1&&q.right<=innerWidth+1}}return false})"), "page overflow"
   assert page.locator('.compare-view').evaluate("e=>e.scrollWidth<=e.clientWidth"), "view overflow"
   assert page.locator('.compare-node').evaluate_all("es=>es.every(e=>e.scrollWidth<=e.clientWidth)"), "node overflow"
   controls = page.locator('.compare-controls').evaluate("""e=>[...e.children].map(x=>{

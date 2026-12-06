@@ -91,14 +91,15 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  useEffect(()=>{
    function onKey(e){
      if(e.defaultPrevented||blocked)return
-     if((e.metaKey||e.ctrlKey)&&!e.altKey&&e.key.toLowerCase()==='k'){e.preventDefault();showPalette(v=>!v);return}
+     if((e.metaKey||e.ctrlKey)&&!e.altKey&&(e.code==='KeyK'||e.key.toLowerCase()==='k')){e.preventDefault();showPalette(v=>!v);return}
      if(palette||e.metaKey||e.ctrlKey||e.altKey||e.target.closest?.('input,textarea,select,[contenteditable="true"],dialog'))return
-     const k=e.key
-     if(k==='/'){e.preventDefault();searchRef.current?.focus()}
-     else if(k==='f'||k==='F')keys.current.fit()
-     else if(k==='l'||k==='L')keys.current.labels()
-     else if(k==='p'||k==='P')keys.current.pin()
-     else if(k==='[')keys.current.back()
+     // Physical key codes keep F/L/P working while a Hangul IME is active.
+     const c=e.code
+     if(c==='Slash'||e.key==='/'){e.preventDefault();searchRef.current?.focus()}
+     else if(c==='KeyF')keys.current.fit()
+     else if(c==='KeyL')keys.current.labels()
+     else if(c==='KeyP')keys.current.pin()
+     else if(c==='BracketLeft')keys.current.back()
    }
    window.addEventListener('keydown',onKey);return ()=>window.removeEventListener('keydown',onKey)
  },[palette,blocked])

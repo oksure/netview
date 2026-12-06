@@ -120,6 +120,8 @@ export default function Import({ onClose, onLoad }) {
   return (
     <dialog ref={dialog} open className="importDialog" aria-modal="true" aria-labelledby={`${prefix}-title`}
       onKeyDown={handleKeyDown}
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => { event.preventDefault(); setDragging(''); }}
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <form onSubmit={submit}>
         <header className="importHeader">

@@ -26,7 +26,7 @@ with sync_playwright() as p:
     page.wait_for_function("""() => {const c=document.querySelector('canvas'); if(!c?.width) return false;
       const a=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
       let n=0; for(let i=0;i<a.length;i+=4) if(a[i+3]>180 && a[i+1]-a[i]>20 && ++n>50)return true; return false}""")
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.evaluate("() => [...document.querySelectorAll('body *')].every(e=>{const r=e.getBoundingClientRect();if(!r.width||(r.left>=-1&&r.right<=innerWidth+1))return true;for(let a=e.parentElement;a&&a!==document.body;a=a.parentElement){if(getComputedStyle(a).overflowX!=='visible'){const q=a.getBoundingClientRect();return q.left>=-1&&q.right<=innerWidth+1}}return false})")
     # Count distinct foreground runs, rather than accepting one node at a canvas edge.
     page.wait_for_function("""([R,G,B]) => {const c=document.querySelector('canvas'), w=c.width,h=c.height;
       const d=c.getContext('2d').getImageData(0,0,w,h).data; let runs=0;
@@ -46,6 +46,13 @@ with sync_playwright() as p:
       page.keyboard.press("Enter")
       expect(page.get_by_test_id("focus")).to_have_text("Myriel")
       mode.select_option("force")
+      # Shortcuts follow the physical key, so they work while a Hangul IME is active.
+      labels = page.get_by_role("button",name="노드 이름 표시")
+      before = labels.get_attribute("aria-pressed")
+      page.evaluate("window.dispatchEvent(new KeyboardEvent('keydown',{key:'ㅣ',code:'KeyL',bubbles:true}))")
+      expect(labels).not_to_have_attribute("aria-pressed", before)
+      page.evaluate("window.dispatchEvent(new KeyboardEvent('keydown',{key:'ㅣ',code:'KeyL',bubbles:true}))")
+      expect(labels).to_have_attribute("aria-pressed", before)
       page.get_by_role("button",name="이전 노드").click()
       expect(page.get_by_test_id("focus")).to_have_text("Valjean")
       expect(mode).to_have_value("circle")
