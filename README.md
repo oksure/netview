@@ -4,11 +4,21 @@ Development edition of NetView. Open two CSV files in the browser, focus a node,
 
 **Demo:** https://netview.hwpark.net
 
+## Free to use
+
+NetView is a public tool for exploring network data in research and teaching. Anyone can use it free of charge, without an account. Opening CSV files, drawing, navigating, saving a replay and exporting all run in the browser, so they have no usage limit.
+
+AI questions cost real money, so they have daily caps: 200 per network and 1,000 across the service (UTC day). The per-network cap keeps one heavy user from using up a whole class's share; repeated requests beyond it are refused automatically, and graph exploration keeps working. Classes that need more can contact the operator.
+
+## Acknowledgement
+
+This work was supported by the National Research Foundation of Korea (NRF) grant funded by the Korea government (MSIT) (No. NRF-2022R1C1C1011888; 우수신진연구). NetView grew out of the project's graph neural network analysis of startup ecosystems and supply chain networks and is released so that more people can use what the grant produced.
+
 ## Try it
 
-Choose **CSV 열기**, select your files, and verify the mapped columns in the preview. An edge list alone is enough: its distinct endpoint IDs become the nodes. Provide a separate node table to include isolates or attach attributes. IDs stay strings. Set graph direction explicitly; weight, year and time are optional. Sample files are in `public/examples/`.
+Choose **CSV 열기**, select your files, and verify the mapped columns in the preview. An edge list alone is enough: its distinct endpoint IDs become the nodes. Provide a separate node table to include isolates or attach attributes. IDs stay strings. Set graph direction explicitly; weight, year and time are optional. Sample files are in `public/examples/`; `weighted-nodes.csv` and `weighted-edges.csv` show weighted edges (line width follows weight, and the neighbor list is ordered by tie weight).
 
-The dataset picker includes Les Misérables (co-appearances), Zachary's Karate Club (ties among members), Davis Southern Women (people attending events), and Orbit Sessions. Source and license details are in DATASETS.md. Switching to an example keeps the most recently imported CSV in memory until the page is closed or reloaded.
+The dataset picker includes Les Misérables (co-appearances; colours are computed communities, not character categories), Zachary's Karate Club (ties among members), Davis Southern Women (people attending events), and Orbit Sessions. Source and license details are in DATASETS.md. Switching to an example keeps the most recently imported CSV in memory until the page is closed or reloaded.
 
 Examples open in whole-network view. Local files start with the selected node and its neighbors, including edges *between* those neighbors. Click a neighbor to move the focus, or use its branch button to expand that neighborhood without leaving the original node. The back button restores the previous view in the active session. An overview supports 500 nodes / 4,000 edges. Neighborhood expansion stops at 80 peers per root, 20 extra roots, 500 visible nodes and 400 edges. The relationship selector filters the display and table, not the population used by inquiry.
 
@@ -26,11 +36,11 @@ Private cloud accounts and cross-device storage are optional, separately configu
 
 The optional **GCN link prediction** teaching example compares two CPU-trained models (one and two graph-convolution layers). The ordinary canvas contains observed training edges only. Candidate scores and held-out labels are shown separately. These synthetic results are not evidence about real institutions or a grant-funded empirical dataset. The dataset notice includes provenance and reproduction instructions.
 
-The Worker sends the typed question to OpenRouter, pinned to Anthropic's Claude Haiku 5.5; it does not attach the CSV, node label or graph. Do not put confidential material in the question. The response must attest to the expected model, Anthropic and BYOK before the operation can run locally. No alternate provider or subscription fallback is configured. Supported questions concern neighbors, direction, relationship types, two-hop distance and node attributes. D1 reserves at most 1,000 inference attempts per UTC day across the service. The lab's dedicated OpenRouter key also has a $50 monthly limit including BYOK. Exhausting either budget does not affect local exploration.
+The Worker sends the typed question to OpenRouter, pinned to Anthropic's Claude Haiku 5.5; it does not attach the CSV, node label or graph. Do not put confidential material in the question. The response must attest to the expected model, Anthropic and BYOK before the operation can run locally. No alternate provider or subscription fallback is configured. Supported questions concern neighbors, direction, relationship types, two-hop distance and node attributes. D1 reserves at most 1,000 inference attempts per UTC day across the service and 200 per client network (IPv4 address or IPv6 /64). The client ledger stores only an HMAC of the day and network prefix under the `NETVIEW_CLIENT_SALT` Worker secret, never the address, and earlier days are pruned. The lab's dedicated OpenRouter key also has a $50 monthly limit including BYOK. Exhausting either budget does not affect local exploration.
 
 ## Development
 
-Use Node 22.12+ or 24, npm and Wrangler 4. Run `npm ci`, `npm test`, and `npm run build`. Serve `dist/` from any static HTTP server to try the CSV explorer without inference. For an independent Worker, configure your own name and D1 ID, apply `schema.sql` to a fresh database, and provision a dedicated `NETVIEW_OPENROUTER_KEY` Worker secret. In OpenRouter configure Anthropic BYOK with shared capacity disabled. Provider pinning alone does not select the payer. On an existing 40-attempt database, apply the cap migration before updating the Worker.
+Use Node 22.12+ or 24, npm and Wrangler 4. Run `npm ci`, `npm test`, and `npm run build`. Serve `dist/` from any static HTTP server to try the CSV explorer without inference. For an independent Worker, configure your own name and D1 ID, apply `schema.sql` to a fresh database, and provision a dedicated `NETVIEW_OPENROUTER_KEY` Worker secret. In OpenRouter configure Anthropic BYOK with shared capacity disabled. Provider pinning alone does not select the payer. On an existing 40-attempt database, apply the cap migration before updating the Worker. On an existing 1,000-attempt database, apply `migrations/0003_client_cap.sql` and set `NETVIEW_CLIENT_SALT` (32+ random characters) before updating the Worker; without the secret, AI requests that carry `CF-Connecting-IP` fail closed.
 
 The renderer derives from NetView's `ForceGraphCanvas.tsx` at commit `1320d14`. No database client, login flow, credential files or git history from that application are required or included.
 

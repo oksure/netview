@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import worker from '../worker.js';
+import worker, { clientPrefix } from '../worker.js';
 import { indexGraph, inquire } from '../src/inquiry.js';
 import { citations } from '../src/datasets/synthetic.js';
 
@@ -101,9 +101,10 @@ function setup(t, response = '{"op":"neighbors"}', initialSchema = schema) {
         statements.push(sql);
         return {
           async run() { return db.prepare(sql).run(); },
-          bind(...values) { return { async first() {
-            return db.prepare(sql).get(...values) ?? null;
-          } }; },
+          bind(...values) { return {
+            async first() { return db.prepare(sql).get(...values) ?? null; },
+            async run() { return db.prepare(sql).run(...values); },
+          }; },
         };
       },
       async batch(batch) {
@@ -672,4 +673,57 @@ test('old D1 schema without migration fails closed at 40 instead of resetting th
   await expectJson(await worker.fetch(request(), env), 503, { error: 'budget_unavailable' });
   assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, 40);
   assert.equal(calls.length, 0);
+});
+
+const SALT = 'test-only-client-salt-0123456789abcdef';
+const fromIp = (ip, question = 'Show neighbors') => request({ question }, { headers: { 'CF-Connecting-IP': ip } });
+
+test('client prefix keeps IPv4 whole, maps IPv4-in-IPv6 back, and counts IPv6 per /64', () => {
+  assert.equal(clientPrefix('203.0.113.9'), '203.0.113.9');
+  assert.equal(clientPrefix('::ffff:203.0.113.9'), '203.0.113.9');
+  assert.equal(clientPrefix('2001:db8:1:2:3:4:5:6'), '2001:0db8:0001:0002::/64');
+  assert.equal(clientPrefix('2001:DB8:1:2::99'), '2001:0db8:0001:0002::/64');
+  for (const bad of [null, '', 'unknown']) assert.equal(clientPrefix(bad), null);
+});
+
+test('one network stops at the client cap while another keeps the shared budget', async t => {
+  const { db, env, calls } = setup(t);
+  env.NETVIEW_CLIENT_SALT = SALT;
+  const day = new Date().toISOString().slice(0, 10);
+  await expectJson(await worker.fetch(fromIp('203.0.113.9'), env), 200, { op: 'neighbors' });
+  const [row] = db.prepare('SELECT * FROM ai_client_usage').all();
+  assert.equal(row.day, day);
+  assert.match(row.client, /^[0-9a-f]{64}$/u);
+  db.prepare('UPDATE ai_client_usage SET reserved = 200').run();
+  const blocked = await worker.fetch(fromIp('203.0.113.9'), env);
+  await expectJson(blocked, 429, { error: 'client_limit_reached' });
+  assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
+  assert.equal(calls.length, 1, 'blocked client never reaches the model');
+  assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, 1, 'blocked client spends no shared budget');
+  await expectJson(await worker.fetch(fromIp('198.51.100.7'), env), 200, { op: 'neighbors' });
+  await expectJson(await worker.fetch(fromIp('2001:db8:1:2::5'), env), 200, { op: 'neighbors' });
+  await expectJson(await worker.fetch(fromIp('2001:db8:1:2::6'), env), 200, { op: 'neighbors' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ai_client_usage').get().n, 3, 'same /64 shares one row');
+});
+
+test('client rows from earlier days are pruned and a missing salt fails closed', async t => {
+  const { db, env, calls } = setup(t);
+  db.prepare('INSERT INTO ai_client_usage VALUES (?, ?, ?)').run('2026-01-01', 'a'.repeat(64), 5);
+  await expectJson(await worker.fetch(fromIp('203.0.113.9'), env), 503, { error: 'ai_unavailable' });
+  env.NETVIEW_CLIENT_SALT = 'short';
+  await expectJson(await worker.fetch(fromIp('203.0.113.9'), env), 503, { error: 'ai_unavailable' });
+  assert.equal(calls.length, 0);
+  env.NETVIEW_CLIENT_SALT = SALT;
+  await expectJson(await worker.fetch(fromIp('203.0.113.9'), env), 200, { op: 'neighbors' });
+  assert.deepEqual(db.prepare('SELECT day FROM ai_client_usage').all().map(r => r.day), [new Date().toISOString().slice(0, 10)]);
+});
+
+test('migration 0003 adds the client table to an existing database', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(legacySchema.replace('BETWEEN 1 AND 40', 'BETWEEN 1 AND 1000'));
+  db.exec(await readFile(new URL('../migrations/0003_client_cap.sql', import.meta.url), 'utf8'));
+  assert.deepEqual(db.prepare('PRAGMA table_info(ai_client_usage)').all().map(r => r.name), ['day', 'client', 'reserved']);
+  assert.throws(() => db.prepare('INSERT INTO ai_client_usage VALUES (?, ?, ?)').run('2026-12-06', 'XYZ', 1));
+  assert.throws(() => db.prepare('INSERT INTO ai_client_usage VALUES (?, ?, ?)').run('2026-12-06', 'a'.repeat(64), 201));
+  db.close();
 });

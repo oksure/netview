@@ -4,6 +4,9 @@ const OPS = ['neighbors', 'incoming', 'outgoing', 'relations', 'twohop', 'attrib
 const MODEL = 'anthropic/claude-haiku-5.5';
 const COMPLETIONS_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DAILY_CAP = 1000;
+// Per-network daily cap so one client cannot spend the shared budget. A class behind one
+// campus NAT shares an address, so the cap is generous; IPv6 is counted per /64.
+const CLIENT_CAP = 200;
 const MAX_BODY_BYTES = 4096;
 const MAX_QUESTION_LENGTH = 500;
 
@@ -93,6 +96,31 @@ function questionPlan(question) {
 const RESERVE = `INSERT INTO ai_daily_usage (day, reserved) VALUES (?, 1)
 ON CONFLICT(day) DO UPDATE SET reserved = reserved + 1 WHERE reserved < ?
 RETURNING reserved`;
+
+const RESERVE_CLIENT = `INSERT INTO ai_client_usage (day, client, reserved) VALUES (?, ?, 1)
+ON CONFLICT(day, client) DO UPDATE SET reserved = reserved + 1 WHERE reserved < ?
+RETURNING reserved`;
+const PRUNE_CLIENTS = 'DELETE FROM ai_client_usage WHERE day < ?';
+
+export function clientPrefix(ip) {
+  if (typeof ip !== 'string' || !ip.trim()) return null;
+  ip = ip.trim().toLowerCase();
+  const v4 = ip.match(/(\d{1,3}(?:\.\d{1,3}){3})$/u);
+  if (v4) return v4[1];
+  if (!ip.includes(':')) return null;
+  const [head, tail] = ip.split('::');
+  const a = head ? head.split(':') : [], b = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? a : [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b];
+  return `${groups.slice(0, 4).map(g => g.padStart(4, '0')).join(':')}::/64`;
+}
+
+// Day-scoped keyed hash: rows hold no address, and yesterday's keys cannot be linked to today's.
+async function clientKey(salt, day, prefix) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(salt),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${day}|${prefix}`));
+  return [...new Uint8Array(mac)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
 
 function json(body, status = 200, headers = {}) {
   return Response.json(body, {
@@ -189,20 +217,39 @@ async function ask(request, env) {
   }
 
   const now = new Date();
+  const day = now.toISOString().slice(0, 10);
+  const retryAfter = () => String(Math.ceil((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(),
+    now.getUTCDate() + 1) - now.getTime()) / 1000));
+  const prefix = clientPrefix(request.headers.get('CF-Connecting-IP'));
+  if (prefix) {
+    if (typeof env.NETVIEW_CLIENT_SALT !== 'string' || env.NETVIEW_CLIENT_SALT.length < 32) {
+      return json({ error: 'ai_unavailable' }, 503);
+    }
+    let mine;
+    try {
+      mine = await env.DB.prepare(RESERVE_CLIENT)
+        .bind(day, await clientKey(env.NETVIEW_CLIENT_SALT, day, prefix), CLIENT_CAP).first();
+      if (mine !== null && (!Number.isInteger(mine?.reserved) ||
+          mine.reserved < 1 || mine.reserved > CLIENT_CAP)) throw new Error('Invalid reservation');
+    } catch {
+      return json({ error: 'budget_unavailable' }, 503);
+    }
+    if (mine === null) return json({ error: 'client_limit_reached' }, 429, { 'Retry-After': retryAfter() });
+    if (mine.reserved === 1) {
+      try { await env.DB.prepare(PRUNE_CLIENTS).bind(day).run(); } catch { /* pruning is best effort */ }
+    }
+  }
   let reservation;
   try {
     // One conditional write, not SELECT then UPDATE. Failed calls keep their
     // reservation so retries and upstream ambiguity cannot overspend the cap.
-    reservation = await env.DB.prepare(RESERVE).bind(now.toISOString().slice(0, 10), DAILY_CAP).first();
+    reservation = await env.DB.prepare(RESERVE).bind(day, DAILY_CAP).first();
     if (reservation !== null && (!Number.isInteger(reservation?.reserved) ||
         reservation.reserved < 1 || reservation.reserved > DAILY_CAP)) throw new Error('Invalid reservation');
   } catch {
     return json({ error: 'budget_unavailable' }, 503);
   }
-  if (reservation === null) {
-    const nextDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
-    return json({ error: 'daily_limit_reached' }, 429, { 'Retry-After': String(Math.ceil((nextDay - now.getTime()) / 1000)) });
-  }
+  if (reservation === null) return json({ error: 'daily_limit_reached' }, 429, { 'Retry-After': retryAfter() });
 
   let result;
   try {
