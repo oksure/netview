@@ -44,8 +44,8 @@ only `netview-cloud-auth` messages from that exact window and its own origin,
 then refetches session state; it never accepts account data from a message.
 Because a provider page with opener isolation (COOP) can sever the popup's
 opener, the menu also refetches status when the main window regains focus
-after a sign-in started. Popup blocking is reported. Refresh is always
-available. If the host ever sets COOP itself, use `same-origin-allow-popups`.
+after a sign-in started. Popup blocking is reported. Reopening the menu always
+refetches status, and a Refresh button appears once signed in. If the host ever sets COOP itself, use `same-origin-allow-popups`.
 
 ## Shared Database And Bucket
 
@@ -114,8 +114,9 @@ Fixed callback URLs, which must be registered exactly at each provider:
 
 Use a dedicated GitHub OAuth App (homepage `https://netview.hwpark.net`) for this
 feature; do not reuse another application's client. On `*.workers.dev` and any
-other host the origin does not match `CLOUD_ORIGIN`, so every cloud route except
-the disabled status answers 403 and the menu stays hidden. Do not enable cloud
+other host the origin does not match `CLOUD_ORIGIN`. With cloud enabled, the JSON
+routes answer 403 and the OAuth callback answers 400 (`invalid_oauth_state`), so
+the menu stays hidden. Do not enable cloud
 on previews unless they have their own origin, OAuth clients and storage.
 
 Secret/binding checks cannot prove a bucket is private: the operator must verify
@@ -132,9 +133,13 @@ cookie/popup behavior, R2 privacy and the D1 migration before enabling.
    `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0005_cloud_accounts.sql`
 3. Create the private bucket before any deploy: `npx wrangler r2 bucket create netview`,
    then confirm public access stays disabled.
-4. Register the GitHub OAuth App and set its client ID with `wrangler secret put CLOUD_GITHUB_CLIENT_ID`.
-5. Set the secrets: `npx wrangler secret put CLOUD_GITHUB_CLIENT_SECRET` and
-   `npx wrangler secret put NETVIEW_GOOGLE_CLIENT_SECRET`.
+4. Register the GitHub OAuth App with the github callback above, then set
+   `npx wrangler secret put CLOUD_GITHUB_CLIENT_ID` and
+   `npx wrangler secret put CLOUD_GITHUB_CLIENT_SECRET`.
+5. Register a Google OAuth web client (scopes `openid profile` only) with the
+   google callback above, then set `npx wrangler secret put NETVIEW_GOOGLE_CLIENT_ID`
+   and `npx wrangler secret put NETVIEW_GOOGLE_CLIENT_SECRET`. A provider appears
+   only when both its ID and secret are set.
 6. Deploy with `CLOUD_ENABLED` still `"false"` and confirm `/api/cloud/status`
    returns `enabled:false`. Then set `"CLOUD_ENABLED": "true"`, deploy, and
    sign in once with each provider.
