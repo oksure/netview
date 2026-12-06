@@ -48,6 +48,8 @@ For a deployed QA run, install Python Playwright and Edge; run `python3 tests/br
 
 Keyboard: `Ctrl K` or `⌘K` opens search and commands, `/` focuses the node list, `F` fits the graph, `L` toggles labels, `P` pins the selected node and `[` goes back. The interface follows the system light or dark setting until a theme is chosen in the header.
 
+Visit counting runs only on netview.hwpark.net: `public/analytics.js` loads Cloudflare Web Analytics and the operator's self-hosted Umami, both cookie-free. Umami is set to drop the query string and the URL hash. Imported CSV contents, their node names and questions never enter the URL, so neither tool sees them. Local builds and other hosts load neither script.
+
 Fonts are bundled from npm and served from the same origin: Pretendard 1.3.9 and JetBrains Mono 5.3.0, both under the SIL Open Font License 1.1.
 
 ## License
