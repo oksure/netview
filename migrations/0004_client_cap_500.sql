@@ -1,8 +1,9 @@
 -- Raises the per-client daily cap from 200 to 500. SQLite cannot alter a CHECK
 -- constraint, so the table is rebuilt and today's reservations are copied over.
--- Apply before deploying a Worker whose CLIENT_CAP is 500, and apply every statement
--- together in one transactional D1 batch (`wrangler d1 execute --file`), never one by one:
--- a reservation made between the copy and the DROP would be lost.
+-- Apply before deploying a Worker whose CLIENT_CAP is 500. Apply every statement together
+-- in one transactional D1 batch (or migrations apply) against the remote database; D1 owns
+-- the transaction. Never run the statements as separate requests: a reservation made
+-- between the copy and the DROP would be lost.
 CREATE TABLE ai_client_usage_500 (
   day TEXT NOT NULL CHECK (
     length(day) = 10 AND day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
