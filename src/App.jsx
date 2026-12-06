@@ -87,7 +87,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
 
  // Single-key shortcuts never fire while typing or while a dialog owns the keyboard.
  const keys=useRef({})
- keys.current={back,fit:()=>{selectTab('map');setFit(v=>v+1)},labels:()=>setLabels(v=>!v),pin:()=>togglePin(v=>v+1)}
+ keys.current={back,go,fit:()=>{selectTab('map');setFit(v=>v+1)},labels:()=>setLabels(v=>!v),pin:()=>togglePin(v=>v+1)}
  useEffect(()=>{
    function onKey(e){
      if(e.defaultPrevented||blocked)return
@@ -118,7 +118,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
    ...catalog.map(c=>({id:'ds-'+c.key,group:'데이터셋',label:c.graph.name,icon:Database,meta:`노드 ${num(c.graph.nodes.length)}`,run:()=>choose(c.key)})),
    ...(local?[{id:'ds-local',group:'데이터셋',label:`${local.name} (내 CSV)`,icon:Database,meta:`노드 ${num(local.nodes.length)}`,run:()=>choose('local')}]:[]),
  ],[open,labels,entry,theme,ThemeIcon,local,choose])
- const paletteNodes=useMemo(()=>g.nodes.map(n=>({id:'n-'+n.id,group:'노드',label:n.label,meta:n.type,color:types.get(n.type),words:n.id,run:()=>{selectTab('map');go(n.id)}})),[g,types,id,path])
+ const paletteNodes=useMemo(()=>g.nodes.map(n=>({id:'n-'+n.id,group:'노드',label:n.label,meta:n.type,color:types.get(n.type),words:n.id,run:()=>{selectTab('map');keys.current.go(n.id)}})),[g,types])
  const crumbs=path.slice(-3),hidden=path.length-crumbs.length
  const kbd=isMac?'⌘K':'Ctrl K'
 

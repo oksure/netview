@@ -19,6 +19,7 @@ const source = `
   import {createRoot} from 'react-dom/client';
   import Compare from ${JSON.stringify(process.cwd() + '/src/Compare.jsx')};
   import {supply, citations} from ${JSON.stringify(process.cwd() + '/src/datasets/synthetic.js')};
+  import ${JSON.stringify(process.cwd() + '/src/tokens.css')};
   import ${JSON.stringify(process.cwd() + '/src/style.css')};
   const fixtures = {supply, citations, undirected: {...supply, directed:false}, empty: {...supply, nodes:[], edges:[]}};
   function Harness() {
@@ -65,6 +66,8 @@ def run(page, url, width, shots):
   errors = []
   page.on('pageerror', lambda error: errors.append(str(error)))
   page.goto(url, wait_until='networkidle')
+  # The harness must render with the real design tokens, not unresolved var() fallbacks.
+  assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), 'design tokens not loaded'
   status = page.locator('.compare-status')
   expect(status).to_have_text('A만 1, 공통 1, B만 1, 3개 노드')
   expect(page.locator('.compare-synthetic')).to_be_visible()

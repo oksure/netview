@@ -17,6 +17,7 @@ const source=`
   import {createRoot} from 'react-dom/client';
   import ModelDemo from ${JSON.stringify(process.cwd()+'/src/ModelDemo.jsx')};
   import graph,{run} from ${JSON.stringify(process.cwd()+'/src/datasets/model-example.js')};
+  import ${JSON.stringify(process.cwd()+'/src/tokens.css')};
   import ${JSON.stringify(process.cwd()+'/src/style.css')};
   window.fixture={graph,run};
   function Harness(){
@@ -58,6 +59,8 @@ def run(page, url, width):
   errors = []
   page.on('pageerror', lambda error: errors.append(str(error)))
   page.goto(url, wait_until='networkidle')
+  # The harness must render with the real design tokens, not unresolved var() fallbacks.
+  assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), 'design tokens not loaded'
   expect(page.locator('.model-status')).to_contain_text('후보 쌍 158개, 40개 표시')
   expect(page.locator('.model-disclosure')).to_contain_text('원점수는 확률이 아닙니다')
   expect(page.locator('.model-metrics tbody tr')).to_have_count(2)

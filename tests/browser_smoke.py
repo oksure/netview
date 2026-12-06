@@ -38,6 +38,18 @@ with sync_playwright() as p:
       args.shots.mkdir(exist_ok=True, parents=True)
       page.screenshot(path=str(args.shots / ("mobile.png" if mobile else "desktop.png")))
     mode = page.get_by_role("combobox",name="레이아웃")
+    if not mobile:
+      # A palette jump must record the current view, so going back restores it.
+      mode.select_option("circle")
+      page.keyboard.press("Control+k")
+      page.get_by_role("combobox",name="명령과 노드 검색").fill("Myriel")
+      page.keyboard.press("Enter")
+      expect(page.get_by_test_id("focus")).to_have_text("Myriel")
+      mode.select_option("force")
+      page.get_by_role("button",name="이전 노드").click()
+      expect(page.get_by_test_id("focus")).to_have_text("Valjean")
+      expect(mode).to_have_value("circle")
+      mode.select_option("force")
     scope = page.get_by_role("combobox",name="탐색 범위")
     pin = page.get_by_role("button",name="선택 노드 핀 전환")
     clear = page.get_by_role("button",name="모든 핀 해제")
