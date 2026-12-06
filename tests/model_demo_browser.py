@@ -35,9 +35,12 @@ const result=await build({configFile:false,logLevel:'silent',esbuild:{jsx:'autom
 const output=Array.isArray(result)?result[0].output:result.output;
 const js=output.find(asset=>asset.type==='chunk').code;
 const css=output.filter(asset=>asset.type==='asset'&&asset.fileName.endsWith('.css')).map(asset=>asset.source).join('\n');
+// Serve emitted fonts so overflow checks measure the shipped typefaces, not system fallbacks.
+const assets=new Map(output.filter(asset=>asset.type==='asset'&&!asset.fileName.endsWith('.css')).map(asset=>['/'+asset.fileName,asset.source]));
 const server=http.createServer((req,res)=>{
   if(req.url==='/bundle.js'){res.setHeader('Content-Type','application/javascript');res.end(js);}
   else if(req.url==='/bundle.css'){res.setHeader('Content-Type','text/css');res.end(css);}
+  else if(assets.has(req.url)){res.setHeader('Content-Type',req.url.endsWith('.woff2')?'font/woff2':'application/octet-stream');res.end(assets.get(req.url));}
   else if(req.url==='/'){res.setHeader('Content-Type','text/html');res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/bundle.css"><div id="root"></div><script type="module" src="/bundle.js"></script>');}
   else{res.statusCode=404;res.end();}
 });
@@ -59,6 +62,9 @@ def run(page, url, width):
   errors = []
   page.on('pageerror', lambda error: errors.append(str(error)))
   page.goto(url, wait_until='networkidle')
+  # The harness must serve the shipped fonts; otherwise overflow checks measure fallbacks.
+  assert page.evaluate("""async () => { await document.fonts.load('600 16px "Pretendard Variable"', '가A');
+    return [...document.fonts].some(f => f.family.includes('Pretendard') && f.status === 'loaded') }"""), 'Pretendard not served'
   # The harness must render with the real design tokens, not unresolved var() fallbacks.
   assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"), 'design tokens not loaded'
   expect(page.locator('.model-status')).to_contain_text('후보 쌍 158개, 40개 표시')

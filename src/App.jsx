@@ -19,6 +19,7 @@ import './style.css'
 
 const fmt=v=>String(v??'')
 const num=v=>Number(v).toLocaleString('ko-KR')
+const codeKeys={Slash:'/',KeyF:'f',KeyL:'l',KeyP:'p',BracketLeft:'['}
 const isMac=typeof navigator!=='undefined'&&/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent)
 const themeIcons={system:Monitor,light:Sun,dark:Moon}
 
@@ -89,6 +90,12 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  function recompute(){if(!answer?.plan)return;const {op,yearFilter}=answer.plan
    const result=inquire(idx,id,op,yearFilter);setAnswers(prev=>new Map(prev).set(id,{...answer,...result}));setWarning('같은 데이터와 조건으로 다시 계산했습니다.')}
 
+ // A file dropped anywhere outside a drop zone must not make the browser leave the in-memory workspace.
+ useEffect(()=>{
+   const stop=e=>{if(e.dataTransfer?.types?.includes('Files'))e.preventDefault()}
+   window.addEventListener('dragover',stop);window.addEventListener('drop',stop)
+   return ()=>{window.removeEventListener('dragover',stop);window.removeEventListener('drop',stop)}
+ },[])
  // Single-key shortcuts never fire while typing or while a dialog owns the keyboard.
  const keys=useRef({})
  keys.current={back,go,fit:()=>{selectTab('map');setFit(v=>v+1)},labels:()=>setLabels(v=>!v),pin:()=>togglePin(v=>v+1)}
@@ -97,13 +104,14 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
      if(e.defaultPrevented||blocked)return
      if((e.metaKey||e.ctrlKey)&&!e.altKey&&(e.code==='KeyK'||e.key.toLowerCase()==='k')){e.preventDefault();showPalette(v=>!v);return}
      if(palette||e.metaKey||e.ctrlKey||e.altKey||e.target.closest?.('input,textarea,select,[contenteditable="true"],dialog'))return
-     // Physical key codes keep F/L/P working while a Hangul IME is active.
-     const c=e.code
-     if(c==='Slash'||e.key==='/'){e.preventDefault();searchRef.current?.focus()}
-     else if(c==='KeyF')keys.current.fit()
-     else if(c==='KeyL')keys.current.labels()
-     else if(c==='KeyP')keys.current.pin()
-     else if(c==='BracketLeft')keys.current.back()
+     // The typed character decides (so Dvorak and Colemak work); the physical key is used only when
+     // the key is not printable ASCII, e.g. 'Process' or a jamo while a Hangul IME is active.
+     const k=/^[\x20-\x7e]$/.test(e.key)?e.key.toLowerCase():codeKeys[e.code]
+     if(k==='/'){e.preventDefault();searchRef.current?.focus()}
+     else if(k==='f')keys.current.fit()
+     else if(k==='l')keys.current.labels()
+     else if(k==='p')keys.current.pin()
+     else if(k==='[')keys.current.back()
    }
    window.addEventListener('keydown',onKey);return ()=>window.removeEventListener('keydown',onKey)
  },[palette,blocked])

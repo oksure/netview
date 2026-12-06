@@ -51,7 +51,14 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   assert 'p19' in saved['view']['expanded'] and saved['sourceKey']=='citations'
   assert saved['view']['aiAllowed'] is False and saved['view']['layout']['camera']['k']>0
   assert any(n['id']=='p17' and n['pinned'] for n in saved['view']['layout']['nodes'])
-  assert download('현재 화면 PNG','graph.png').read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'
+  png=download('현재 화면 PNG','graph.png')
+  assert png.read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'
+  # SessionMenu must pass the theme background, so the export is never a transparent PNG.
+  bg=page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim()")
+  from PIL import Image
+  with Image.open(png) as im:
+    corner=im.convert('RGBA').getpixel((1,1))
+  assert corner[3]==255 and '#%02x%02x%02x'%corner[:3]==bg.lower(), (corner,bg)
   assert 'p17' in download('엣지 CSV','edges.csv').read_text()
   page.reload(wait_until='networkidle')
   page.get_by_role('button',name='세션 및 내보내기').click()
