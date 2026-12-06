@@ -13,14 +13,14 @@ from playwright.sync_api import sync_playwright, expect
 HARNESS = r"""
 import {build} from 'vite';
 import http from 'node:http';
+import tailwindcss from '@tailwindcss/vite';
 const entry = 'virtual:compare-test';
 const source = `
   import React, {useState} from 'react';
   import {createRoot} from 'react-dom/client';
   import Compare from ${JSON.stringify(process.cwd() + '/src/Compare.jsx')};
   import {supply, citations} from ${JSON.stringify(process.cwd() + '/src/datasets/synthetic.js')};
-  import ${JSON.stringify(process.cwd() + '/src/tokens.css')};
-  import ${JSON.stringify(process.cwd() + '/src/style.css')};
+  import ${JSON.stringify(process.cwd() + '/src/index.css')};
   const fixtures = {supply, citations, undirected: {...supply, directed:false}, empty: {...supply, nodes:[], edges:[]}};
   function Harness() {
     const [key, choose] = useState('supply'), [selected, select] = useState('');
@@ -33,7 +33,7 @@ const source = `
 `;
 const result = await build({
   configFile:false, logLevel:'silent', esbuild:{jsx:'automatic'},
-  plugins:[{name:'compare-test',resolveId:id=>id===entry?'\0'+entry:null,
+  plugins:[tailwindcss(),{name:'compare-test',resolveId:id=>id===entry?'\0'+entry:null,
     load:id=>id==='\0'+entry?source:null,transform:(code,id)=>id==='\0'+entry?
       import('vite').then(({transformWithEsbuild})=>transformWithEsbuild(code,'compare-test.jsx',{jsx:'automatic',loader:'jsx'})):null}],
   build:{write:false, minify:false, cssCodeSplit:false, rollupOptions:{input:entry}}

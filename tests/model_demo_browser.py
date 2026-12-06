@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright, expect
 
 HARNESS = r"""
 import {build,transformWithEsbuild} from 'vite';
+import tailwindcss from '@tailwindcss/vite';
 import http from 'node:http';
 const entry='virtual:model-test';
 const source=`
@@ -17,8 +18,7 @@ const source=`
   import {createRoot} from 'react-dom/client';
   import ModelDemo from ${JSON.stringify(process.cwd()+'/src/ModelDemo.jsx')};
   import graph,{run} from ${JSON.stringify(process.cwd()+'/src/datasets/model-example.js')};
-  import ${JSON.stringify(process.cwd()+'/src/tokens.css')};
-  import ${JSON.stringify(process.cwd()+'/src/style.css')};
+  import ${JSON.stringify(process.cwd()+'/src/index.css')};
   window.fixture={graph,run};
   function Harness(){
     const [other,setOther]=useState(false),[selected,setSelected]=useState('');
@@ -28,7 +28,7 @@ const source=`
   createRoot(document.getElementById('root')).render(<Harness/>);
 `;
 const result=await build({configFile:false,logLevel:'silent',esbuild:{jsx:'automatic'},
-  plugins:[{name:'model-test',resolveId:id=>id===entry?'\0'+entry:null,
+  plugins:[tailwindcss(),{name:'model-test',resolveId:id=>id===entry?'\0'+entry:null,
     load:id=>id==='\0'+entry?source:null,
     transform:(code,id)=>id==='\0'+entry?transformWithEsbuild(code,'model-test.jsx',{jsx:'automatic',loader:'jsx'}):null}],
   build:{write:false,minify:false,cssCodeSplit:false,rollupOptions:{input:entry}}});

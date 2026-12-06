@@ -1,0 +1,59 @@
+/* Layout-only rules that read better as CSS than as utilities. Visual styling lives in the components. */
+.workspace{flex:1;min-height:0;display:grid;grid-template-columns:272px minmax(0,1fr) 352px}
+.center{margin:0 0 10px}
+.plot{position:relative;flex:1;min-height:0;overflow:hidden;container-type:inline-size;background-color:var(--canvas);background-image:radial-gradient(var(--canvas-dot) 1px,transparent 1.3px);background-size:20px 20px}
+.plot[hidden]{display:none}
+
+@container (max-width:620px){
+  .toolbar{top:8px;left:8px;right:8px;max-width:none}
+  .toolSelect{flex:1 1 140px}
+  .toolDivider{display:none}
+  .legend{left:8px;bottom:8px;max-width:calc(100% - 112px)}
+  .shareBox{right:52px;bottom:8px}
+  .shareLabel{display:none}
+  .shareSample{width:32px;padding:0}
+  .fit{right:8px;bottom:8px}
+}
+@container (max-width:380px){.toolLabel{display:none}}
+
+@media (max-width:1240px){
+  .workspace{grid-template-columns:240px minmax(0,1fr) 320px}
+  .searchTrigger{width:auto}
+  .searchHint{display:none}
+}
+@media (max-width:1023px){
+  .app{height:auto;min-height:100dvh}
+  .topDivider{display:none}
+  .datasetPicker{flex:1 1 auto;width:auto;min-width:0}
+  .sessionTrigger{width:36px;padding:0}
+  .sessionTrigger .buttonLabel{display:none}
+  .workspace{grid-template-columns:minmax(0,1fr) 300px;grid-template-areas:"center inspector" "library library"}
+  .center{grid-area:center;height:calc(100dvh - 66px);min-height:520px;margin:0 0 10px 10px}
+  .inspector{grid-area:inspector;height:calc(100dvh - 56px);min-height:520px}
+  .library{grid-area:library;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);overflow:visible;padding-top:8px}
+  .nodeList{max-height:380px}
+}
+@media (max-width:720px){
+  .topbar{gap:8px;padding:0 10px}
+  .badge,.buttonLabel,.searchHint,.kbd{display:none}
+  .datasetPicker{flex:1;width:auto;max-width:none}
+  .topActions{margin-left:0;gap:4px}
+  .csvButton,.searchTrigger,.sessionTrigger{width:36px;padding:0;justify-content:center}
+  .workspace{grid-template-columns:minmax(0,1fr);grid-template-areas:"center" "inspector" "library"}
+  .center{height:62dvh;min-height:400px;margin:0 10px 4px}
+  .inspector{height:auto;min-height:0;padding-top:8px}
+  .library{grid-template-columns:minmax(0,1fr)}
+  .centerBar{flex-wrap:wrap;row-gap:6px;padding:6px 8px}
+  .tabs{width:100%}
+  .peers{max-height:240px}
+  .nodeList{max-height:300px}
+}
+@media (max-width:380px){.brandName{display:none}}
+@media (pointer:coarse){
+  .kbd{display:none}
+  .toolbar button,.peers button,.nodeList>button{min-height:38px}
+  .toolbar button[data-slot=button]{min-width:38px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}

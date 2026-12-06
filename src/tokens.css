@@ -7,21 +7,21 @@
   --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --bg: #f5f6f8;
+  --bg: #fafafa;
   --surface: #ffffff;
-  --surface-2: #f3f4f7;
-  --surface-3: #e9ecf1;
-  --line: #e3e6ec;
-  --line-strong: #cdd2db;
-  --ink: #0e1420;
-  --ink-2: #344054;
-  --muted: #667085;
-  --faint: #98a2b3;
-  --accent: #2851d6;
-  --accent-hover: #1e40b0;
+  --surface-2: #f4f4f5;
+  --surface-3: #e4e4e7;
+  --line: #e4e4e7;
+  --line-strong: #d4d4d8;
+  --ink: #09090b;
+  --ink-2: #3f3f46;
+  --muted: #71717a;
+  --faint: #a1a1aa;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
   --accent-ink: #ffffff;
-  --accent-soft: #edf2ff;
-  --accent-line: #b8c8f6;
+  --accent-soft: #eff6ff;
+  --accent-line: #bfdbfe;
   --success: #12764a;
   --success-soft: #e7f5ee;
   --warn: #8f5600;
@@ -30,14 +30,14 @@
   --danger: #b42318;
   --danger-soft: #fdecea;
   --danger-line: #f1b8b2;
-  --scrim: rgb(14 20 32 / 42%);
-  --shadow-sm: 0 1px 2px rgb(16 24 40 / 6%);
-  --shadow-md: 0 4px 12px rgb(16 24 40 / 8%), 0 1px 3px rgb(16 24 40 / 6%);
-  --shadow-pop: 0 18px 48px rgb(16 24 40 / 18%), 0 3px 8px rgb(16 24 40 / 8%);
-  --focus: #2851d6;
+  --scrim: rgb(9 9 11 / 45%);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 5%);
+  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 8%), 0 2px 4px -2px rgb(0 0 0 / 6%);
+  --shadow-pop: 0 20px 25px -5px rgb(0 0 0 / 10%), 0 8px 10px -6px rgb(0 0 0 / 8%);
+  --focus: #2563eb;
 
-  --canvas: #f8f9fb;
-  --canvas-dot: #d7dce4;
+  --canvas: #ffffff;
+  --canvas-dot: #e4e4e7;
   --cat-1: #2f6fe4;
   --cat-2: #e0703a;
   --cat-3: #16a08a;
@@ -46,11 +46,11 @@
   --cat-6: #d6457a;
   --graph-link: rgb(71 84 103 / 28%);
   --graph-link-dim: rgb(71 84 103 / 7%);
-  --graph-link-active: #2851d6;
+  --graph-link-active: #2563eb;
   --graph-label: #1d2939;
   --graph-label-dim: rgb(29 41 57 / 22%);
-  --graph-halo: #f8f9fb;
-  --graph-selected: #0e1420;
+  --graph-halo: #fafafa;
+  --graph-selected: #09090b;
   --graph-hover: #ffffff;
   --graph-pin: #c2410c;
 
@@ -69,21 +69,21 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0a0e15;
-  --surface: #10151f;
-  --surface-2: #151b27;
-  --surface-3: #1c2433;
-  --line: #222b3a;
-  --line-strong: #33405a;
-  --ink: #e9edf4;
-  --ink-2: #c3cad6;
-  --muted: #8d97a9;
-  --faint: #5e6a80;
-  --accent: #7095ff;
-  --accent-hover: #91afff;
-  --accent-ink: #0a0e15;
-  --accent-soft: #18223d;
-  --accent-line: #34467c;
+  --bg: #09090b;
+  --surface: #0f0f12;
+  --surface-2: #18181b;
+  --surface-3: #27272a;
+  --line: #27272a;
+  --line-strong: #3f3f46;
+  --ink: #fafafa;
+  --ink-2: #d4d4d8;
+  --muted: #a1a1aa;
+  --faint: #71717a;
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-ink: #ffffff;
+  --accent-soft: #101b33;
+  --accent-line: #1e3a8a;
   --success: #4cc38a;
   --success-soft: #11291f;
   --warn: #e3b25b;
@@ -92,14 +92,14 @@
   --danger: #f07b70;
   --danger-soft: #2d1513;
   --danger-line: #6a2d27;
-  --scrim: rgb(0 0 0 / 60%);
+  --scrim: rgb(0 0 0 / 65%);
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
   --shadow-md: 0 4px 14px rgb(0 0 0 / 40%), 0 1px 3px rgb(0 0 0 / 35%);
   --shadow-pop: 0 22px 56px rgb(0 0 0 / 55%), 0 3px 10px rgb(0 0 0 / 40%);
-  --focus: #7095ff;
+  --focus: #60a5fa;
 
-  --canvas: #0c1119;
-  --canvas-dot: #1d2533;
+  --canvas: #111114;
+  --canvas-dot: #24242a;
   --cat-1: #5c8ff2;
   --cat-2: #f08b56;
   --cat-3: #31c2a6;
@@ -108,11 +108,39 @@
   --cat-6: #ee6b98;
   --graph-link: rgb(180 192 212 / 22%);
   --graph-link-dim: rgb(180 192 212 / 5%);
-  --graph-link-active: #91afff;
+  --graph-link-active: #60a5fa;
   --graph-label: #dde3ee;
   --graph-label-dim: rgb(221 227 238 / 20%);
-  --graph-halo: #0c1119;
+  --graph-halo: #0b0b0e;
   --graph-selected: #ffffff;
-  --graph-hover: #0c1119;
+  --graph-hover: #0b0b0e;
   --graph-pin: #fb8f5a;
 }
+
+/* Corner radii shared by the Tailwind theme (index.css) and the remaining plain CSS. */
+:root { --r-sm: 6px; --r-control: 10px; --r-card: 14px; --r-panel: 18px; --r-pill: 999px; }
+
+/* shadcn/ui semantic names (prefixed to avoid clashing with --muted/--accent above). */
+:root {
+  --ui-background: var(--surface);
+  --ui-foreground: var(--ink);
+  --ui-card: var(--surface);
+  --ui-popover: var(--surface);
+  --ui-primary: var(--accent);
+  --ui-primary-hover: var(--accent-hover);
+  --ui-primary-foreground: var(--accent-ink);
+  --ui-secondary: var(--surface-2);
+  --ui-muted: var(--surface-2);
+  --ui-muted-foreground: var(--muted);
+  --ui-accent: var(--surface-2);
+  --ui-accent-foreground: var(--ink);
+  --ui-destructive: var(--danger);
+  --ui-border: var(--line);
+  --ui-input: var(--line-strong);
+  --ui-ring: var(--focus);
+  --ui-brand-soft: var(--accent-soft);
+  --ui-brand-line: var(--accent-line);
+  --ui-sidebar: #f4f4f5;
+  --ui-sidebar-accent: var(--surface-3);
+}
+:root[data-theme="dark"] { --ui-sidebar: var(--bg); --ui-sidebar-accent: var(--surface-2); }

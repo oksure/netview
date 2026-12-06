@@ -1,7 +1,8 @@
 import {defineConfig} from 'vite'
 import {readFileSync} from 'node:fs'
+import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
-  plugins:[{name:'dataset-notices',generateBundle(){
+  plugins:[tailwindcss(),{name:'dataset-notices',generateBundle(){
     this.emitFile({type:'asset',fileName:'dataset-notices.txt',source:readFileSync(new URL('./DATASETS.md',import.meta.url),'utf8')})
   }}],
   esbuild:{jsx:'automatic'},

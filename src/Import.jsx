@@ -140,7 +140,7 @@ export default function Import({ onClose, onLoad }) {
               onDragOver={(event) => { event.preventDefault(); setDragging(kind); }}
               onDragLeave={() => setDragging('')}
               onDrop={(event) => { event.preventDefault(); setDragging(''); const file = event.dataTransfer.files?.[0]; if (file) readFile(kind, file); }}>
-              <input id={`${prefix}-${kind}-file`} className="srOnly" type="file" accept=".csv,text/csv,text/plain"
+              <input id={`${prefix}-${kind}-file`} className="sr-only" type="file" accept=".csv,text/csv,text/plain"
                 aria-describedby={`${prefix}-limits`} aria-invalid={errors[kind].length > 0}
                 onChange={(event) => readFile(kind, event.target.files?.[0])} />
               <label htmlFor={`${prefix}-${kind}-file`} className="dropLabel">

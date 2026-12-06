@@ -14,17 +14,30 @@ import {catalog} from './datasets'
 import {canShowAll,projectGraph,weightScale} from './viewGraph'
 import {indexGraph,inquire,other} from './inquiry'
 import {useTheme,themeLabels} from './theme'
-import './tokens.css'
-import './style.css'
+import './index.css'
+import './app.css'
+import {cn} from './lib/utils'
+import {Button} from './components/ui/button'
+import {Badge} from './components/ui/badge'
+import {Card,CardHeader,CardDescription} from './components/ui/card'
+import {Input} from './components/ui/input'
+import {NativeSelect} from './components/ui/native-select'
+import {Kbd} from './components/ui/kbd'
+import {Separator} from './components/ui/separator'
+import {Switch} from './components/ui/switch'
+import {Segmented,SegmentedItem} from './components/ui/segmented'
+import {Tooltip,TooltipProvider} from './components/ui/tooltip'
 
 const fmt=v=>String(v??'')
 const num=v=>Number(v).toLocaleString('ko-KR')
 const codeKeys={Slash:'/',KeyF:'f',KeyL:'l',KeyP:'p',BracketLeft:'['}
 const isMac=typeof navigator!=='undefined'&&/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent)
 const themeIcons={system:Monitor,light:Sun,dark:Moon}
+const docLink='flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-muted-foreground no-underline outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 [&_svg]:size-3.5'
+const tableLink='text-left font-medium leading-snug text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40'
 
 function Mark(){
-  return <svg className="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M9 22 16 9l7 13Z" fill="none" stroke="currentColor" strokeWidth="2"/><rect x="5.5" y="18.5" width="7" height="7"/><rect className="markAccent" x="12.5" y="5.5" width="7" height="7"/><rect x="19.5" y="18.5" width="7" height="7"/></svg>
+  return <svg className="mark size-6 flex-none text-foreground [&_circle]:fill-current [&_.markAccent]:fill-primary" viewBox="0 0 32 32" aria-hidden="true"><path d="M9 22 16 9l7 13Z" fill="none" stroke="currentColor" strokeWidth="2"/><circle cx="9" cy="22" r="4"/><circle className="markAccent" cx="16" cy="9" r="4"/><circle cx="23" cy="22" r="4"/></svg>
 }
 
 function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocked}){
@@ -135,113 +148,113 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  const crumbs=path.slice(-3),hidden=path.length-crumbs.length
  const kbd=isMac?'⌘K':'Ctrl K'
 
- return <div className="app">
- <header className="topbar">
-  <a className="brand" href="./" aria-label="NetView 처음으로"><Mark/><span className="brandName">NetView</span><span className="badge">베타</span></a>
-  <span className="topDivider" aria-hidden="true"/>
-  <label className="datasetPicker"><Database size={15} aria-hidden="true"/><select aria-label="데이터셋 선택" value={entry?.key??'local'} onChange={e=>choose(e.target.value)}>{catalog.map(c=><option key={c.key} value={c.key}>{c.graph.name}</option>)}{local&&<option value="local">{local.name} (내 CSV)</option>}</select><ChevronDown size={14} aria-hidden="true"/></label>
-  <div className="topActions">
-   <button type="button" className="searchTrigger" onClick={()=>showPalette(true)} aria-label="명령과 노드 검색" aria-keyshortcuts={isMac?'Meta+K':'Control+K'}><Search size={15} aria-hidden="true"/><span className="searchHint">검색과 명령</span><kbd>{kbd}</kbd></button>
+ const toolBtn='size-8 text-ink-2 aria-pressed:bg-brand-soft aria-pressed:text-primary'
+ const statCell='min-w-0 px-3 py-2.5'
+ return <TooltipProvider><div className="app flex h-dvh min-h-[560px] flex-col bg-sidebar">
+ <header className="topbar relative z-20 flex h-14 flex-none items-center gap-3 bg-sidebar px-4">
+  <a className="brand inline-flex flex-none items-center gap-2.5 text-foreground no-underline" href="./" aria-label="NetView 처음으로"><Mark/><span className="brandName text-[17px] font-bold tracking-tight">NetView</span><Badge variant="brand" className="badge h-5 px-1.5 text-[10.5px]">베타</Badge></a>
+  <Separator orientation="vertical" className="topDivider h-6"/>
+  <NativeSelect wrapperClassName="datasetPicker w-[280px] max-w-[300px]" className="pl-9" prefix={<Database aria-hidden="true"/>} aria-label="데이터셋 선택" value={entry?.key??'local'} onChange={e=>choose(e.target.value)}>{catalog.map(c=><option key={c.key} value={c.key}>{c.graph.name}</option>)}{local&&<option value="local">{local.name} (내 CSV)</option>}</NativeSelect>
+  <div className="topActions ml-auto flex min-w-0 items-center gap-1.5">
+   <Button variant="outline" className="searchTrigger w-64 justify-start gap-2 rounded-full bg-background px-3.5 font-normal text-muted-foreground shadow-none hover:text-foreground" onClick={()=>showPalette(true)} aria-label="명령과 노드 검색" aria-keyshortcuts={isMac?'Meta+K':'Control+K'}><Search aria-hidden="true"/><span className="searchHint flex-1 text-left">검색과 명령</span><Kbd className="kbd">{kbd}</Kbd></Button>
    {import.meta.env.VITE_PRIVATE_PROJECTS==='true'&&<CloudMenu getSnapshot={()=>({graph:g,view:getView()})} onRestore={onRestore}/>}
    <SessionMenu graph={g} getView={getView} onRestore={onRestore}/>
-   <button type="button" className="iconButton" onClick={theme.cycle} aria-label={`테마: ${themeLabels[theme.preference]}`} data-tip={`테마: ${themeLabels[theme.preference]}`}><ThemeIcon size={16} aria-hidden="true"/></button>
-   <button type="button" className="button primary" onClick={open} aria-label="CSV 열기"><Upload size={15} aria-hidden="true"/><span className="buttonLabel">CSV 열기</span></button>
+   <Tooltip content={`테마: ${themeLabels[theme.preference]}`}><Button variant="ghost" size="icon" className="rounded-full" onClick={theme.cycle} aria-label={`테마: ${themeLabels[theme.preference]}`}><ThemeIcon aria-hidden="true"/></Button></Tooltip>
+   <Button className="csvButton rounded-full px-4" onClick={open} aria-label="CSV 열기"><Upload aria-hidden="true"/><span className="buttonLabel">CSV 열기</span></Button>
   </div>
  </header>
  <main className="workspace">
- <aside className="library" aria-label="데이터셋과 노드 목록">
-  <section className="datasetCard">
-   <h2 className="datasetName">{g.name}</h2>
-   <div className="tags"><span className="tag">{entry?'예제 데이터':'내 CSV'}</span><span className="tag">{directionLabel}</span></div>
-   {entry?.typeNote&&<p className="typeNote">{entry.typeNote}</p>}
-   <dl className="stats">
-    <div><dt>노드</dt><dd>{num(g.nodes.length)}</dd></div>
-    <div><dt>엣지</dt><dd>{num(g.edges.length)}</dd></div>
-    <div><dt>유형</dt><dd>{num(typeOrder.size)}</dd></div>
-    <div><dt>관계</dt><dd>{num(relations.length)}</dd></div>
-   </dl>
-   <ul className="docLinks">
-    {entry?.url&&<li><a href={entry.url} target="_blank" rel="noreferrer"><ExternalLink size={13} aria-hidden="true"/>원자료 출처</a></li>}
-    {entry&&entry.key!=='orbit'&&<li><a href="/dataset-notices.txt" target="_blank" rel="noreferrer"><FileText size={13} aria-hidden="true"/>데이터 설명과 이용 조건</a></li>}
-    <li><a href="/about.html" target="_blank" rel="noreferrer"><ShieldCheck size={13} aria-hidden="true"/>데이터 처리 안내</a></li>
+ <aside className="library flex min-h-0 min-w-0 flex-col overflow-hidden bg-sidebar" aria-label="데이터셋과 노드 목록">
+  <section className="datasetCard px-3 pb-3 pt-1">
+   <Card className="gap-0 overflow-hidden">
+    <CardHeader className="gap-2 pb-3">
+     <div className="flex items-center gap-1.5"><Badge variant="secondary">{entry?'예제 데이터':'내 CSV'}</Badge><Badge variant="secondary">{directionLabel}</Badge></div>
+     <h2 className="min-w-0 break-words text-base font-semibold leading-snug tracking-tight">{g.name}</h2>
+     {entry?.typeNote&&<CardDescription className="typeNote text-xs leading-relaxed">{entry.typeNote}</CardDescription>}
+    </CardHeader>
+    <dl className="stats grid grid-cols-2 border-t [&>div]:border-b [&>div:nth-child(odd)]:border-r [&>div:nth-last-child(-n+2)]:border-b-0">
+     {[['노드',g.nodes.length],['엣지',g.edges.length],['유형',typeOrder.size],['관계',relations.length]].map(([k,v])=><div key={k} className="min-w-0 px-4 py-2.5"><dt className="text-xs text-muted-foreground">{k}</dt><dd className="mt-1 text-xl font-semibold leading-none tracking-tight tabular-nums">{num(v)}</dd></div>)}
+    </dl>
+   </Card>
+   <ul className="docLinks mt-2 grid gap-px">
+    {entry?.url&&<li><a className={docLink} href={entry.url} target="_blank" rel="noreferrer"><ExternalLink aria-hidden="true"/>원자료 출처</a></li>}
+    {entry&&entry.key!=='orbit'&&<li><a className={docLink} href="/dataset-notices.txt" target="_blank" rel="noreferrer"><FileText aria-hidden="true"/>데이터 설명과 이용 조건</a></li>}
+    <li><a className={docLink} href="/about.html" target="_blank" rel="noreferrer"><ShieldCheck aria-hidden="true"/>데이터 처리 안내</a></li>
    </ul>
-   <p className="supportNote">누구나 무료로 쓰는 공개 도구입니다. 한국연구재단 우수신진연구(NRF-2022R1C1C1011888) 지원으로 개발했습니다. <a href="/about.html#free" target="_blank" rel="noreferrer">이용 원칙</a></p>
   </section>
-  <section className="nodeIndex">
-   <div className="sectionHead"><h3>노드</h3><span className="count">{num(filtered.length)}</span></div>
-   <label className="searchField"><Search size={15} aria-hidden="true"/><input ref={searchRef} value={query} onChange={e=>search(e.target.value)} placeholder="이름 또는 ID 검색" aria-label="노드 검색" aria-keyshortcuts="/"/><kbd aria-hidden="true">/</kbd></label>
-   <nav className="nodeList" aria-label="노드 목록">{filtered.slice(0,nodeLimit).map(n=><button type="button" className={n.id===id?'active':''} aria-current={n.id===id?'true':undefined} key={n.id} onClick={()=>go(n.id)}><i className="swatch" style={{background:types.get(n.type)}} aria-hidden="true"/><span className="nodeLabel">{n.label}</span><span className="degree">{idx.adjacent.get(n.id).length}</span></button>)}
-    {!filtered.length&&<p className="empty">‘{query}’와 일치하는 노드가 없습니다.</p>}
-    {filtered.length>nodeLimit&&<button type="button" className="more" onClick={()=>moreNodes(n=>n+80)}>노드 80개 더 보기</button>}</nav>
+  <section className="nodeIndex flex min-h-0 flex-1 flex-col px-3 pt-2">
+   <div className="mb-2 flex h-6 items-center justify-between px-2"><h3 className="text-xs font-medium text-muted-foreground">노드</h3><span className="font-mono text-[11px] tabular-nums text-muted-foreground">{num(filtered.length)}</span></div>
+   <div className="searchField relative mb-2"><Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><Input ref={searchRef} className="h-9 bg-background pl-8 pr-9 text-[13px]" value={query} onChange={e=>search(e.target.value)} placeholder="이름 또는 ID 검색" aria-label="노드 검색" aria-keyshortcuts="/"/><Kbd className="kbd absolute right-1.5 top-1/2 -translate-y-1/2">/</Kbd></div>
+   <nav className="nodeList flex min-h-[120px] flex-1 flex-col gap-px overflow-auto pb-3" aria-label="노드 목록">{filtered.slice(0,nodeLimit).map(n=><button type="button" className={cn('flex h-8 w-full flex-none items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-ink-2 outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40',n.id===id&&'bg-sidebar-accent font-medium text-foreground')} aria-current={n.id===id?'true':undefined} key={n.id} onClick={()=>go(n.id)}><i className="swatch size-2 flex-none rounded-full" style={{background:types.get(n.type)}} aria-hidden="true"/><span className="min-w-0 flex-1 truncate">{n.label}</span><span className="font-mono text-[11px] tabular-nums text-muted-foreground">{idx.adjacent.get(n.id).length}</span></button>)}
+    {!filtered.length&&<p className="px-2 py-3 text-xs text-muted-foreground">‘{query}’와 일치하는 노드가 없습니다.</p>}
+    {filtered.length>nodeLimit&&<Button variant="ghost" size="sm" className="justify-start text-primary" onClick={()=>moreNodes(n=>n+80)}>노드 80개 더 보기</Button>}</nav>
   </section>
+  <p className="supportNote flex-none px-5 py-3 text-[11.5px] leading-relaxed text-muted-foreground">누구나 무료로 쓰는 공개 도구입니다. 한국연구재단 우수신진연구(NRF-2022R1C1C1011888) 지원으로 개발했습니다. <a className="whitespace-nowrap font-medium text-primary underline-offset-4 hover:underline" href="/about.html#free" target="_blank" rel="noreferrer">이용 원칙</a></p>
  </aside>
- <section className="center" aria-label="탐색 화면">
-  <div className="centerBar">
-   <nav className="trail" aria-label="탐색 경로">
-    <button type="button" className="iconButton" disabled={path.length<2} onClick={()=>back()} aria-label="이전 노드" data-tip="이전 노드 ([)"><ArrowLeft size={16} aria-hidden="true"/></button>
-    <ol>{hidden>0&&<li className="crumbMore" aria-label={`앞선 노드 ${hidden}개`}>…</li>}{crumbs.map((k,i)=>{const last=i===crumbs.length-1;return <li key={path.length-crumbs.length+i}>{(i>0||hidden>0)&&<ChevronRight size={13} aria-hidden="true"/>}<button type="button" aria-current={last?'page':undefined} onClick={()=>back(path.length-crumbs.length+i)}>{idx.nodes.get(k).label}</button></li>})}</ol>
+ <section className="center flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border bg-canvas shadow-sm" aria-label="탐색 화면">
+  <div className="centerBar flex min-h-12 flex-none items-center justify-between gap-3 border-b bg-background px-3">
+   <nav className="trail flex min-w-0 flex-1 items-center gap-1.5" aria-label="탐색 경로">
+    <Tooltip content="이전 노드 ([)"><Button variant="ghost" size="icon-sm" disabled={path.length<2} onClick={()=>back()} aria-label="이전 노드"><ArrowLeft aria-hidden="true"/></Button></Tooltip>
+    <ol className="flex min-w-0 items-center gap-0.5 overflow-hidden text-[13px] text-muted-foreground">{hidden>0&&<li className="px-1" aria-label={`앞선 노드 ${hidden}개`}>…</li>}{crumbs.map((k,i)=>{const last=i===crumbs.length-1;return <li key={path.length-crumbs.length+i} className="flex min-w-0 items-center gap-0.5">{(i>0||hidden>0)&&<ChevronRight className="size-3.5 flex-none text-faint" aria-hidden="true"/>}<button type="button" className={cn('h-7 max-w-[190px] truncate rounded-md px-1.5 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40',last&&'font-medium text-foreground')} aria-current={last?'page':undefined} onClick={()=>back(path.length-crumbs.length+i)}>{idx.nodes.get(k).label}</button></li>})}</ol>
    </nav>
-   <div className="tabs" role="group" aria-label="보기 전환">
-    <button type="button" aria-pressed={tab==='map'} onClick={()=>selectTab('map')}><Network size={15} aria-hidden="true"/>그래프</button>
-    <button type="button" aria-pressed={tab==='table'} onClick={()=>selectTab('table')}><Table2 size={15} aria-hidden="true"/>관계 표</button>
-    {entry?.key==='supply'&&<button type="button" aria-pressed={tab==='compare'} onClick={()=>selectTab('compare')}><GitCompare size={15} aria-hidden="true"/>두 기업 비교</button>}
-    {entry?.key==='model'&&<button type="button" aria-pressed={tab==='model'} onClick={()=>selectTab('model')}><Layers size={15} aria-hidden="true"/>모델 비교</button>}
-   </div>
+   <Segmented className="tabs flex-none" aria-label="보기 전환">
+    <SegmentedItem active={tab==='map'} onClick={()=>selectTab('map')}><Network aria-hidden="true"/>그래프</SegmentedItem>
+    <SegmentedItem active={tab==='table'} onClick={()=>selectTab('table')}><Table2 aria-hidden="true"/>관계 표</SegmentedItem>
+    {entry?.key==='supply'&&<SegmentedItem active={tab==='compare'} onClick={()=>selectTab('compare')}><GitCompare aria-hidden="true"/>두 기업 비교</SegmentedItem>}
+    {entry?.key==='model'&&<SegmentedItem active={tab==='model'} onClick={()=>selectTab('model')}><Layers aria-hidden="true"/>모델 비교</SegmentedItem>}
+   </Segmented>
   </div>
   <div className="plot" hidden={tab!=='map'}>
-   <div className="toolbar" role="toolbar" aria-label="그래프 도구">
-    <label className="toolSelect"><span>범위</span><select aria-label="탐색 범위" value={scope} onChange={e=>setScope(e.target.value)}><option value="all" disabled={!canShowAll(g)}>전체{!canShowAll(g)?' (크기 제한)':''}</option><option value="ego">선택 노드 주변</option></select><ChevronDown size={13} aria-hidden="true"/></label>
-    <label className="toolSelect"><span>배치</span><select aria-label="레이아웃" value={mode} onChange={e=>setMode(e.target.value)}><option value="force">힘 기반</option><option value="circle">원형</option>{typeOrder.size>=2&&typeOrder.size<=8&&<option value="columns">유형별 열</option>}</select><ChevronDown size={13} aria-hidden="true"/></label>
-    <span className="toolDivider" aria-hidden="true"/>
-    <button type="button" aria-label="배치 정지" data-tip={frozen?'자동 배치 재개':'자동 배치 정지'} aria-pressed={frozen} disabled={mode!=='force'} onClick={()=>freeze(v=>!v)}>{frozen?<Play size={15} aria-hidden="true"/>:<Pause size={15} aria-hidden="true"/>}</button>
-    <button type="button" aria-label="선택 노드 핀 전환" data-tip="선택 노드 고정 (P)" onClick={()=>togglePin(v=>v+1)}><Pin size={15} aria-hidden="true"/></button>
-    <button type="button" aria-label="모든 핀 해제" data-tip="고정 모두 해제" disabled={!pins} onClick={()=>clearPins(v=>v+1)}><PinOff size={15} aria-hidden="true"/><span className="pinCount">{pins}</span></button>
-    <button type="button" aria-label="노드 이름 표시" data-tip="노드 이름 (L)" aria-pressed={labels} onClick={()=>setLabels(v=>!v)}><Tags size={15} aria-hidden="true"/></button>
+   <div className="toolbar absolute left-3 top-3 z-[3] flex max-w-[calc(100%-24px)] flex-wrap items-center gap-1 rounded-xl border bg-background/90 p-1 shadow-md backdrop-blur-md" role="toolbar" aria-label="그래프 도구">
+    <label className="toolSelect flex items-center gap-1.5 pl-1.5 text-xs font-medium text-muted-foreground"><span className="toolLabel">범위</span><NativeSelect size="sm" wrapperClassName="flex-1" className="border-transparent bg-transparent shadow-none" aria-label="탐색 범위" value={scope} onChange={e=>setScope(e.target.value)}><option value="all" disabled={!canShowAll(g)}>전체{!canShowAll(g)?' (크기 제한)':''}</option><option value="ego">선택 노드 주변</option></NativeSelect></label>
+    <label className="toolSelect flex items-center gap-1.5 pl-1.5 text-xs font-medium text-muted-foreground"><span className="toolLabel">배치</span><NativeSelect size="sm" wrapperClassName="flex-1" className="border-transparent bg-transparent shadow-none" aria-label="레이아웃" value={mode} onChange={e=>setMode(e.target.value)}><option value="force">힘 기반</option><option value="circle">원형</option>{typeOrder.size>=2&&typeOrder.size<=8&&<option value="columns">유형별 열</option>}</NativeSelect></label>
+    <Separator orientation="vertical" className="toolDivider mx-0.5 h-5"/>
+    <Tooltip content={frozen?'자동 배치 재개':'자동 배치 정지'}><Button variant="ghost" size="icon-sm" className={toolBtn} aria-label="배치 정지" aria-pressed={frozen} disabled={mode!=='force'} onClick={()=>freeze(v=>!v)}>{frozen?<Play aria-hidden="true"/>:<Pause aria-hidden="true"/>}</Button></Tooltip>
+    <Tooltip content="선택 노드 고정 (P)"><Button variant="ghost" size="icon-sm" className={toolBtn} aria-label="선택 노드 핀 전환" onClick={()=>togglePin(v=>v+1)}><Pin aria-hidden="true"/></Button></Tooltip>
+    <Tooltip content="고정 모두 해제"><Button variant="ghost" size="sm" className={cn(toolBtn,'w-auto gap-1 px-2')} aria-label="모든 핀 해제" disabled={!pins} onClick={()=>clearPins(v=>v+1)}><PinOff aria-hidden="true"/><span className="font-mono text-[11px] tabular-nums">{pins}</span></Button></Tooltip>
+    <Tooltip content="노드 이름 (L)"><Button variant="ghost" size="icon-sm" className={toolBtn} aria-label="노드 이름 표시" aria-pressed={labels} onClick={()=>setLabels(v=>!v)}><Tags aria-hidden="true"/></Button></Tooltip>
    </div>
-   {entry&&<div className="shareBox"><button type="button" className="shareSample" onClick={shareSample} aria-label="예제 링크 복사">{linkStatus==='복사됨'?<Check size={14} aria-hidden="true"/>:<Link2 size={14} aria-hidden="true"/>}<span>{linkStatus==='복사됨'?'복사됨':'링크 복사'}</span></button>{linkStatus&&linkStatus!=='복사됨'&&<span className="linkStatus" role="status">{linkStatus}</span>}{linkStatus==='복사됨'&&<span className="srOnly" role="status">링크를 복사했습니다</span>}</div>}
+   {entry&&<div className="shareBox absolute bottom-3 right-14 z-[3] flex max-w-[calc(100%-80px)] items-center gap-2"><Button variant="outline" size="sm" className="shareSample rounded-full bg-background/90 shadow-sm backdrop-blur-md" onClick={shareSample} aria-label="예제 링크 복사">{linkStatus==='복사됨'?<Check aria-hidden="true"/>:<Link2 aria-hidden="true"/>}<span className="shareLabel">{linkStatus==='복사됨'?'복사됨':'링크 복사'}</span></Button>{linkStatus&&linkStatus!=='복사됨'&&<span className="max-w-[280px] break-all rounded-md border bg-background px-2 py-1 text-xs" role="status">{linkStatus}</span>}{linkStatus==='복사됨'&&<span className="sr-only" role="status">링크를 복사했습니다</span>}</div>}
    <ForceGraphCanvas key={camera.rev} initialLayout={camera.snapshot} layoutRef={layoutRef} data={graph} selectedNodeId={id} onNodeClick={n=>go(n.id)} directed={g.directed} showLabels={labels} mode={mode} frozen={frozen} fitTrigger={fit} pinTrigger={pin} unpinTrigger={unpin} onPinsChange={countPins} linkDistance={70} chargeStrength={-120} palette={canvasPalette}/>
-   <div className="legend" aria-label="범례">
-    <ul>{[...types].slice(0,8).map(([t,c])=><li key={t}><i className="swatch" style={{background:c}} aria-hidden="true"/>{t}</li>)}{types.size>8&&<li className="muted">외 {types.size-8}개 유형</li>}</ul>
-    {scale&&<p className="weightKey" aria-label={`선 굵기는 가중치를 나타냅니다. 범위 ${num(scale.lo)}에서 ${num(scale.hi)}`}><span>선 굵기 = 가중치</span><i style={{height:scale.width(scale.lo)}} aria-hidden="true"/><span className="mono">{num(scale.lo)}</span><i style={{height:scale.width((scale.lo+scale.hi)/2)}} aria-hidden="true"/><i style={{height:scale.width(scale.hi)}} aria-hidden="true"/><span className="mono">{num(scale.hi)}</span></p>}
-    <p className="visibleCount">{num(graph.nodes.length)}개 노드, {num(graph.links.length)}개 엣지 표시</p>
+   <div className="legend absolute bottom-3 left-3 z-[2] max-w-[min(440px,calc(100%-250px))] rounded-xl border bg-background/90 px-3 py-2 shadow-sm backdrop-blur-md" aria-label="범례">
+    <ul className="m-0 flex list-none flex-wrap gap-x-3 gap-y-1 p-0 text-xs text-ink-2">{[...types].slice(0,8).map(([t,c])=><li key={t} className="inline-flex min-w-0 items-center gap-1.5 break-all"><i className="swatch size-2 flex-none rounded-full" style={{background:c}} aria-hidden="true"/>{t}</li>)}{types.size>8&&<li className="text-muted-foreground">외 {types.size-8}개 유형</li>}</ul>
+    {scale&&<p className="weightKey mt-1.5 flex items-center gap-1.5 text-[11px] leading-tight tabular-nums text-muted-foreground" aria-label={`선 굵기는 가중치를 나타냅니다. 범위 ${num(scale.lo)}에서 ${num(scale.hi)}`}><span className="mr-0.5">선 굵기 = 가중치</span><i className="inline-block w-5 bg-ink-2/75" style={{height:scale.width(scale.lo)}} aria-hidden="true"/><span className="font-mono">{num(scale.lo)}</span><i className="inline-block w-5 bg-ink-2/75" style={{height:scale.width((scale.lo+scale.hi)/2)}} aria-hidden="true"/><i className="inline-block w-5 bg-ink-2/75" style={{height:scale.width(scale.hi)}} aria-hidden="true"/><span className="font-mono">{num(scale.hi)}</span></p>}
+    <p className="mt-1 text-[11px] leading-tight tabular-nums text-muted-foreground">{num(graph.nodes.length)}개 노드, {num(graph.links.length)}개 엣지 표시</p>
    </div>
-   <button type="button" className="fit iconButton" aria-label="화면 맞춤" data-tip="화면 맞춤 (F)" onClick={()=>setFit(v=>v+1)}><LocateFixed size={17} aria-hidden="true"/></button>
+   <Tooltip content="화면 맞춤 (F)" side="top" align="end"><Button variant="outline" size="icon" className="fit absolute bottom-3 right-3 z-[3] rounded-full bg-background/90 shadow-sm backdrop-blur-md" aria-label="화면 맞춤" onClick={()=>setFit(v=>v+1)}><LocateFixed aria-hidden="true"/></Button></Tooltip>
   </div>
-  {tab==='table'&&<div className="tablewrap"><table className="dataTable"><thead><tr><th scope="col">CSV 행<sup>1</sup></th><th scope="col">출발</th><th scope="col">관계</th><th scope="col">도착</th>{weighted&&<th scope="col" className="numeric">가중치</th>}</tr></thead><tbody>{visibleRows.slice(0,rowLimit).map((e,i)=><tr key={i}><td className="mono">#{e.row}</td><td><button type="button" className="link" onClick={()=>go(e.source)}>{idx.nodes.get(e.source).label}</button></td><td>{e.relation||<span className="muted">미지정</span>}</td><td><button type="button" className="link" onClick={()=>go(e.target)}>{idx.nodes.get(e.target).label}</button></td>{weighted&&<td className="numeric mono">{e.weight??'–'}</td>}</tr>)}</tbody></table>{!visibleRows.length&&<p className="empty">연결된 엣지가 없습니다.</p>}{visibleRows.length>rowLimit&&<button type="button" className="button more" onClick={()=>moreRows(v=>v+40)}>40행 더 보기</button>}<p className="footnote"><sup>1</sup> 헤더를 포함한 CSV 레코드 번호입니다.</p></div>}
+  {tab==='table'&&<div className="tablewrap min-h-0 flex-1 overflow-auto p-4"><div className="overflow-hidden rounded-xl border bg-background shadow-xs"><table className="dataTable w-full border-collapse text-[13px]"><thead><tr className="border-b">{['CSV 행','출발','관계','도착'].map((h,i)=><th key={h} scope="col" className="sticky top-0 z-[1] h-10 whitespace-nowrap bg-muted/60 px-3 text-left text-xs font-medium text-muted-foreground backdrop-blur">{h}{i===0&&<sup>1</sup>}</th>)}{weighted&&<th scope="col" className="sticky top-0 z-[1] h-10 bg-muted/60 px-3 text-right text-xs font-medium text-muted-foreground backdrop-blur">가중치</th>}</tr></thead><tbody>{visibleRows.slice(0,rowLimit).map((e,i)=><tr key={i} className="border-b transition-colors last:border-0 hover:bg-muted/50"><td className="px-3 py-2.5 font-mono text-xs text-muted-foreground">#{e.row}</td><td className="px-3 py-2.5 break-all"><button type="button" className={tableLink} onClick={()=>go(e.source)}>{idx.nodes.get(e.source).label}</button></td><td className="px-3 py-2.5">{e.relation||<span className="text-muted-foreground">미지정</span>}</td><td className="px-3 py-2.5 break-all"><button type="button" className={tableLink} onClick={()=>go(e.target)}>{idx.nodes.get(e.target).label}</button></td>{weighted&&<td className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">{e.weight??'–'}</td>}</tr>)}</tbody></table>{!visibleRows.length&&<p className="px-3 py-4 text-xs text-muted-foreground">연결된 엣지가 없습니다.</p>}</div>{visibleRows.length>rowLimit&&<Button variant="outline" size="sm" className="mt-3" onClick={()=>moreRows(v=>v+40)}>40행 더 보기</Button>}<p className="mt-2.5 text-xs text-muted-foreground"><sup>1</sup> 헤더를 포함한 CSV 레코드 번호입니다.</p></div>}
   {tab==='compare'&&entry?.key==='supply'&&<Compare g={g} onSelect={k=>{go(k);selectTab('map')}}/>}
   {tab==='model'&&entry?.key==='model'&&<ModelDemo g={g} onSelect={k=>{go(k);selectTab('map')}}/>}
  </section>
- <aside className="inspector" aria-label="선택한 노드">
-  <section className="nodeHeader">
-   <span className="typeTag"><i className="swatch" style={{background:types.get(node.type)}} aria-hidden="true"/>{node.type}</span>
-   <h2 data-testid="focus">{node.label}</h2>
-   {node.id!==node.label&&<p className="nodeId">ID <code>{node.id}</code></p>}
-   <dl className="nodeStats">
-    <div><dt>이웃</dt><dd>{num(allPeers)}</dd></div>
-    <div><dt>엣지</dt><dd>{num(rows.length)}</dd></div>
-    {weighted&&<div><dt>가중치 합</dt><dd>{num(strength)}</dd></div>}
-    {idx.hasDirection&&<><div><dt>들어옴</dt><dd>{num(flow.inn)}</dd></div><div><dt>나감</dt><dd>{num(flow.out)}</dd></div></>}
+ <aside className="inspector flex min-h-0 min-w-0 flex-col gap-3 overflow-auto bg-sidebar px-3 pb-3 pt-1" aria-label="선택한 노드">
+  <Card as="section" className="px-4 pb-4 pt-4">
+   <Badge variant="outline" className="max-w-full"><i className="swatch size-2 flex-none rounded-full" style={{background:types.get(node.type)}} aria-hidden="true"/><span className="truncate">{node.type}</span></Badge>
+   <h2 data-testid="focus" className="mb-0.5 mt-2.5 min-w-0 break-words text-[22px] font-semibold leading-tight tracking-tight">{node.label}</h2>
+   {node.id!==node.label&&<p className="text-xs text-muted-foreground">ID <code className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11.5px] text-ink-2">{node.id}</code></p>}
+   <dl className="nodeStats mt-4 grid auto-cols-fr grid-flow-col divide-x overflow-hidden rounded-lg border bg-muted/30">
+    {[['이웃',allPeers],['엣지',rows.length],...(weighted?[['가중치 합',strength]]:[]),...(idx.hasDirection?[['들어옴',flow.inn],['나감',flow.out]]:[])].map(([k,v])=><div key={k} className="min-w-0 px-3 py-2"><dt className="truncate text-[11px] text-muted-foreground">{k}</dt><dd className="mt-1 text-base font-semibold leading-none tabular-nums">{num(v)}</dd></div>)}
    </dl>
-  </section>
-  <section className="panel">
-   <div className="sectionHead"><h3>직접 연결</h3><span className="count">{num(peers.length)}</span></div>
-   {relations.length>1&&<label className="relationPicker"><span>관계</span><select value={relation} aria-label="표시 관계" onChange={e=>{filterRelation(e.target.value);setExpanded([]);moreRows(40);morePeers(40)}}><option value="">전체</option>{relations.map(r=><option key={r}>{r}</option>)}</select><ChevronDown size={13} aria-hidden="true"/></label>}
-   <div className="peers">{peers.slice(0,peerLimit).map(k=>{const p=idx.nodes.get(k),on=expanded.includes(k);return <div className="peerRow" key={k}><button type="button" className="peerName" onClick={()=>go(k)}><i className="swatch" style={{background:types.get(p.type)}} aria-hidden="true"/><span>{p.label}</span>{weighted&&<em className="tieWeight" title="이 노드와 잇는 엣지의 가중치 합">{num(tie.get(k))}</em>}<ChevronRight size={14} aria-hidden="true"/></button><button type="button" className="branch" title={on?'이웃 접기':'중심을 유지하고 이웃 펼치기'} aria-label={'이웃 펼치기: '+p.label} aria-pressed={on} disabled={!on&&expanded.length>=20} onClick={()=>branch(k)}>{on?<Minus size={14} aria-hidden="true"/>:<GitBranch size={14} aria-hidden="true"/>}</button></div>})}
-    {peers.length>peerLimit&&<button type="button" className="more" onClick={()=>morePeers(n=>n+40)}>이웃 40개 더 보기</button>}
-    {!peers.length&&<p className="empty">{relation?'이 관계로 연결된 노드가 없습니다.':'연결된 노드가 없습니다.'}</p>}</div>
-  </section>
-  <details className="panel attributes"><summary><span>원본 속성</span><span className="count">{Object.keys(node.attrs||{}).length}</span><ChevronDown size={14} aria-hidden="true"/></summary>{Object.keys(node.attrs||{}).length?<dl>{Object.entries(node.attrs||{}).map(([k,v])=><React.Fragment key={k}><dt>{k}</dt><dd>{fmt(v)}</dd></React.Fragment>)}</dl>:<p className="empty">속성이 없습니다.</p>}</details>
-  <section className="panel ask" aria-labelledby="ask-title">
-   <div className="askHead"><h3 id="ask-title"><Sparkles size={15} aria-hidden="true"/>이 노드에 질문</h3><label className="switch"><input type="checkbox" checked={aiAllowed} disabled={busy} onChange={e=>setAllowed(e.target.checked)}/><span className="switchTrack" aria-hidden="true"/>AI 허용</label></div>
-   <div className="examples">{['직접 연결된 노드는?','관계 유형별 건수는?'].map(q=><button type="button" key={q} onClick={()=>{setQuestion(q);composer.current?.focus()}}>{q}</button>)}</div>
-   <form className="composer" onSubmit={e=>{e.preventDefault();ask(question)}}><textarea ref={composer} maxLength={400} placeholder={aiAllowed?`${node.label}에 대해 물어보세요`:'AI 전송이 꺼져 있습니다'} aria-label="AI 질문" value={question} disabled={!aiAllowed} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();ask(question)}}}/><div className="composerBar"><span className="charCount">{question.length}/400</span><button className="send" aria-label="질문 보내기" disabled={!aiAllowed||busy||!question.trim()}>{busy?<Loader2 className="spin" size={16} aria-hidden="true"/>:<ArrowUp size={16} aria-hidden="true"/>}</button></div></form>
-   <p className="hint"><Info size={13} aria-hidden="true"/>{aiAllowed?(relation?'표시 필터와 상관없이 전체 연결에서 계산합니다. ':'')+'질문 문장만 AI로 보내고, 답과 근거는 이 기기에서 계산합니다.':'외부 AI 전송이 꺼져 있습니다.'}</p>
-   <div role="status" aria-live="polite">{busy&&<div className="answerSkeleton" aria-label="질문 해석 중"><span/><span/><span/></div>}{warning&&<p className="notice">{warning}</p>}{answer&&!busy&&<article className="answer"><p className="answerQ">{answer.q}</p><h4>{answer.title}</h4><p className="answerBody">{answer.body}</p>{answer.plan&&<button type="button" className="textButton" onClick={recompute}><RotateCcw size={13} aria-hidden="true"/>AI 없이 다시 계산</button>}{answer.refs.length>0&&<details className="evidence"><summary>근거 {answer.refs.length}건 보기</summary>{answer.rowIds ? <ul>{g.edges.filter(e=>answer.rowIds.includes(e.row)).map(e=><li key={e.row}><span className="mono">#{e.row}</span> {idx.nodes.get(e.source).label} {(e.directed??g.directed)?'→':'↔'} {idx.nodes.get(e.target).label} <span className="muted">{e.relation||'유형 미지정'}</span></li>)}</ul> : <p><span className="mono">{node.id}</span> {node.label}</p>}<p className="refs">{answer.refs.join(', ')}</p></details>}</article>}</div>
+  </Card>
+  <Card className="px-4 py-4">
+   <div className="mb-3 flex items-start justify-between gap-2"><div className="grid gap-1"><h3 className="text-sm font-semibold leading-none">직접 연결</h3><p className="text-xs text-muted-foreground">{weighted?'가중치가 큰 순서':'CSV 순서'}로 정렬</p></div><Badge variant="secondary" className="tabular-nums">{num(peers.length)}</Badge></div>
+   {relations.length>1&&<label className="relationPicker mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground"><span>관계</span><NativeSelect size="sm" wrapperClassName="flex-1" value={relation} aria-label="표시 관계" onChange={e=>{filterRelation(e.target.value);setExpanded([]);moreRows(40);morePeers(40)}}><option value="">전체</option>{relations.map(r=><option key={r}>{r}</option>)}</NativeSelect></label>}
+   <div className="peers -mx-2 max-h-[248px] overflow-auto">{peers.slice(0,peerLimit).map(k=>{const p=idx.nodes.get(k),on=expanded.includes(k);return <div className="group/peer flex items-center gap-0.5" key={k}><button type="button" className="flex min-h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13px] leading-snug text-ink-2 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40" onClick={()=>go(k)}><i className="swatch size-2 flex-none rounded-full" style={{background:types.get(p.type)}} aria-hidden="true"/><span className="min-w-0 flex-1 truncate">{p.label}</span>{weighted&&<em className="font-mono text-[11px] not-italic tabular-nums text-muted-foreground" title="이 노드와 잇는 엣지의 가중치 합">{num(tie.get(k))}</em>}<ChevronRight className="size-3.5 text-faint opacity-0 group-hover/peer:opacity-100" aria-hidden="true"/></button><Tooltip content={on?'이웃 접기':'중심을 유지하고 이웃 펼치기'} side="left"><Button variant="ghost" size="icon-sm" className={toolBtn} aria-label={'이웃 펼치기: '+p.label} aria-pressed={on} disabled={!on&&expanded.length>=20} onClick={()=>branch(k)}>{on?<Minus aria-hidden="true"/>:<GitBranch aria-hidden="true"/>}</Button></Tooltip></div>})}
+    {peers.length>peerLimit&&<Button variant="ghost" size="sm" className="text-primary" onClick={()=>morePeers(n=>n+40)}>이웃 40개 더 보기</Button>}
+    {!peers.length&&<p className="px-2 py-3 text-xs text-muted-foreground">{relation?'이 관계로 연결된 노드가 없습니다.':'연결된 노드가 없습니다.'}</p>}</div>
+  </Card>
+  <details className="group/attr rounded-xl border bg-card px-4 py-3 shadow-xs"><summary className="flex min-h-6 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden"><span className="flex-1">원본 속성</span><Badge variant="secondary" className="tabular-nums">{Object.keys(node.attrs||{}).length}</Badge><ChevronDown className="size-4 text-muted-foreground transition-transform group-open/attr:rotate-180" aria-hidden="true"/></summary>{Object.keys(node.attrs||{}).length?<dl className="mt-3 grid grid-cols-[minmax(72px,auto)_minmax(0,1fr)] overflow-hidden rounded-lg border text-xs [&>*]:border-b [&>*:nth-last-child(-n+2)]:border-b-0">{Object.entries(node.attrs||{}).map(([k,v])=><React.Fragment key={k}><dt className="min-w-0 break-all border-r bg-muted/60 px-2.5 py-2 text-muted-foreground">{k}</dt><dd className="m-0 min-w-0 break-all px-2.5 py-2">{fmt(v)}</dd></React.Fragment>)}</dl>:<p className="pt-2.5 text-xs text-muted-foreground">속성이 없습니다.</p>}</details>
+  <section className="ask rounded-xl border bg-card px-4 py-4 shadow-xs" aria-labelledby="ask-title">
+   <div className="mb-3 flex flex-wrap items-start justify-between gap-2"><div className="grid gap-1"><h3 id="ask-title" className="flex items-center gap-2 text-sm font-semibold leading-none"><Sparkles className="size-4 text-primary" aria-hidden="true"/>이 노드에 질문</h3><p className="text-xs text-muted-foreground">답과 근거는 이 기기에서 계산</p></div><Switch label="AI 허용" checked={aiAllowed} disabled={busy} onChange={e=>setAllowed(e.target.checked)}/></div>
+   <div className="mb-2.5 flex flex-wrap gap-1.5">{['직접 연결된 노드는?','관계 유형별 건수는?'].map(q=><Button key={q} variant="outline" size="xs" className="rounded-full px-2.5 font-normal text-ink-2 shadow-none hover:border-brand-line hover:bg-brand-soft hover:text-primary" onClick={()=>{setQuestion(q);composer.current?.focus()}}>{q}</Button>)}</div>
+   <form className="composer rounded-2xl border border-input bg-background shadow-sm transition-[box-shadow,border-color] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/25 has-[textarea:disabled]:bg-muted" onSubmit={e=>{e.preventDefault();ask(question)}}><textarea ref={composer} maxLength={400} className="block min-h-20 w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2.5 text-[13px] leading-relaxed outline-none placeholder:text-faint disabled:cursor-not-allowed" placeholder={aiAllowed?`${node.label}에 대해 물어보세요`:'AI 전송이 꺼져 있습니다'} aria-label="AI 질문" value={question} disabled={!aiAllowed} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();ask(question)}}}/><div className="flex items-center justify-between px-3 pb-2 pt-1"><span className="font-mono text-[11px] tabular-nums text-faint">{question.length}/400</span><Button type="submit" size="icon-sm" className="send rounded-full" aria-label="질문 보내기" disabled={!aiAllowed||busy||!question.trim()}>{busy?<Loader2 className="animate-spin" aria-hidden="true"/>:<ArrowUp aria-hidden="true"/>}</Button></div></form>
+   <p className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-muted-foreground"><Info className="mt-0.5 size-3.5 flex-none" aria-hidden="true"/>{aiAllowed?(relation?'표시 필터와 상관없이 전체 연결에서 계산합니다. ':'')+'질문 문장만 AI로 보내고, 답과 근거는 이 기기에서 계산합니다.':'외부 AI 전송이 꺼져 있습니다.'}</p>
+   <div role="status" aria-live="polite">{busy&&<div className="mt-3 grid gap-2.5 rounded-xl border p-4" aria-label="질문 해석 중">{['w-2/5','w-11/12','w-3/4'].map(w=><span key={w} className={cn('h-2.5 animate-pulse rounded-full bg-muted',w)}/>)}</div>}{warning&&<p className="mt-3 rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">{warning}</p>}{answer&&!busy&&<article className="mt-3 rounded-xl bg-muted/60 px-4 py-3 break-words"><p className="mb-1.5 text-xs text-muted-foreground">{answer.q}</p><h4 className="mb-1.5 text-sm font-semibold leading-snug">{answer.title}</h4><p className="whitespace-pre-line text-[13px] leading-relaxed text-ink-2">{answer.body}</p>{answer.plan&&<Button variant="link" size="xs" className="mt-1.5 h-6 px-0" onClick={recompute}><RotateCcw aria-hidden="true"/>AI 없이 다시 계산</Button>}{answer.refs.length>0&&<details className="mt-2 border-t pt-2"><summary className="cursor-pointer text-xs font-medium text-ink-2">근거 {answer.refs.length}건 보기</summary>{answer.rowIds ? <ul className="mt-2 grid list-none gap-1 p-0 text-xs">{g.edges.filter(e=>answer.rowIds.includes(e.row)).map(e=><li key={e.row} className="rounded-md bg-background px-2 py-1.5 leading-snug"><span className="mr-1 font-mono text-[11px] text-muted-foreground">#{e.row}</span> {idx.nodes.get(e.source).label} {(e.directed??g.directed)?'→':'↔'} {idx.nodes.get(e.target).label} <span className="text-muted-foreground">{e.relation||'유형 미지정'}</span></li>)}</ul> : <p className="mt-2 text-xs"><span className="font-mono">{node.id}</span> {node.label}</p>}<p className="mt-1.5 break-all font-mono text-[11px] leading-relaxed text-faint">{answer.refs.join(', ')}</p></details>}</article>}</div>
   </section>
  </aside>
  </main>
  {palette&&<CommandPalette items={paletteItems} nodes={paletteNodes} onClose={()=>showPalette(false)}/>}
- </div>
+ </div></TooltipProvider>
 }
 function App(){
  const theme=useTheme()
