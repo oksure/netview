@@ -8,7 +8,7 @@ import CommandPalette from './CommandPalette'
 import {canonicalSourceKey} from './session'
 import Compare from './Compare'
 import ModelDemo from './ModelDemo'
-import CloudMenu from '../cloud/CloudMenu'
+import CloudMenu, {useCloudSession} from '../cloud/CloudMenu'
 import {sampleView,sampleLink} from './share'
 import {catalog} from './datasets'
 import {canShowAll,projectGraph,weightScale} from './viewGraph'
@@ -40,7 +40,7 @@ function Mark(){
   return <svg className="mark size-6 flex-none text-foreground [&_circle]:fill-current [&_.markAccent]:fill-primary" viewBox="0 0 32 32" aria-hidden="true"><path d="M9 22 16 9l7 13Z" fill="none" stroke="currentColor" strokeWidth="2"/><circle cx="9" cy="22" r="4"/><circle className="markAccent" cx="16" cy="9" r="4"/><circle cx="23" cy="22" r="4"/></svg>
 }
 
-function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocked}){
+function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocked,cloud}){
  const initial=entry?.key==='lesmis'?(g.nodes.find(n=>n.label==='Valjean')?.id??g.nodes[0].id):g.nodes[0].id
  const [path,setPath]=useState(restored.path?.length?restored.path:[initial]),[query,search]=useState(''),[tab,selectTab]=useState('map'),[fit,setFit]=useState(0)
  const [scope,setScope]=useState(canShowAll(g)?(restored.scope??(entry?'all':'ego')):'ego'),[mode,setMode]=useState(restored.mode??'force'),[frozen,freeze]=useState(restored.frozen??false)
@@ -157,7 +157,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
   <NativeSelect wrapperClassName="datasetPicker w-[280px] max-w-[300px]" className="pl-9" prefix={<Database aria-hidden="true"/>} aria-label="데이터셋 선택" value={entry?.key??'local'} onChange={e=>choose(e.target.value)}>{catalog.map(c=><option key={c.key} value={c.key}>{c.graph.name}</option>)}{local&&<option value="local">{local.name} (내 CSV)</option>}</NativeSelect>
   <div className="topActions ml-auto flex min-w-0 items-center gap-1.5">
    <Button variant="outline" className="searchTrigger w-64 justify-start gap-2 rounded-full bg-background px-3.5 font-normal text-muted-foreground shadow-none hover:text-foreground" onClick={()=>showPalette(true)} aria-label="명령과 노드 검색" aria-keyshortcuts={isMac?'Meta+K':'Control+K'}><Search aria-hidden="true"/><span className="searchHint flex-1 text-left">검색과 명령</span><Kbd className="kbd">{kbd}</Kbd></Button>
-   {import.meta.env.VITE_PRIVATE_PROJECTS!=='false'&&<CloudMenu getSnapshot={()=>({graph:g,view:getView()})} onRestore={onRestore}/>}
+   {import.meta.env.VITE_PRIVATE_PROJECTS!=='false'&&<CloudMenu session={cloud} getSnapshot={()=>({graph:g,view:getView()})} onRestore={onRestore}/>}
    <SessionMenu graph={g} getView={getView} onRestore={onRestore}/>
    <Tooltip content={`테마: ${themeLabels[theme.preference]}`}><Button variant="ghost" size="icon" className="rounded-full" onClick={theme.cycle} aria-label={`테마: ${themeLabels[theme.preference]}`}><ThemeIcon aria-hidden="true"/></Button></Tooltip>
    <Button className="csvButton rounded-full px-4" onClick={open} aria-label="CSV 열기"><Upload aria-hidden="true"/><span className="buttonLabel">CSV 열기</span></Button>
@@ -257,7 +257,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  </div></TooltipProvider>
 }
 function App(){
- const theme=useTheme()
+ const theme=useTheme(),cloud=useCloudSession()
  const [seed]=useState(()=>sampleView(window.location.hash,catalog))
  const [key,select]=useState(seed?.key??'lesmis'),[local,setLocal]=useState(null),[open,show]=useState(false),[revision,bump]=useState(0),[restore,setRestore]=useState(seed?.view??{})
  const entry=catalog.find(c=>c.key===key),g=entry?.graph??local
@@ -267,6 +267,6 @@ function App(){
    if(!builtIn)setLocal(graph)
    switchTo(builtIn??'local');setRestore(view??{});bump(v=>v+1);show(false)
  }
- return <><Workspace key={key+':'+revision} g={g} local={local} entry={entry} choose={switchTo} restored={restore} onRestore={restoreProject} open={()=>show(true)} theme={theme} blocked={open}/>{open&&<Import onClose={()=>show(false)} onLoad={graph=>restoreProject({graph})}/>}</>
+ return <><Workspace key={key+':'+revision} g={g} local={local} entry={entry} choose={switchTo} restored={restore} onRestore={restoreProject} open={()=>show(true)} theme={theme} blocked={open} cloud={cloud}/>{open&&<Import onClose={()=>show(false)} onLoad={graph=>restoreProject({graph})}/>}</>
 }
 createRoot(document.getElementById('root')).render(<App/>)

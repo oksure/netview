@@ -183,7 +183,9 @@ a nonce CSP; their status code and a `data-result` code (`ok`, `oauth_denied`,
   traffic, physically removing expired rows requires operator maintenance.
   This is not a global billing cap.
 - OAuth states expire in **5 minutes**, are one-use, browser-cookie-bound,
-  provider-bound, stored hashed, and limited to 100 outstanding flows globally.
+  provider-bound, stored hashed, and limited to 1,000 outstanding flows globally
+  and 5 per client. The client key is a keyed hash of the IPv4 address or IPv6 /64
+  under `NETVIEW_CLIENT_SALT`; without that secret, sign-in fails closed.
   PKCE binds the exchange. Session tokens are opaque random 256-bit values
   stored only as SHA-256 hashes, valid for **1 hour**, with at most 5 sessions
   per account.

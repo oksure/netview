@@ -17,13 +17,12 @@ function GoogleMark() {
 
 const MARKS = {github: GitHubMark, google: GoogleMark};
 
-export default function CloudMenu({getSnapshot, onRestore}) {
+// Session state lives in the app shell, outside the workspace that remounts on every
+// dataset switch, so the status fetch, the sign-in popup and its listeners survive it.
+export function useCloudSession() {
   const [status, setStatus] = useState(null), [projects, setProjects] = useState([]);
-  const [name, setName] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const dialog = useRef(null), trigger = useRef(null), popup = useRef(null), locked = useRef(false), alive = useRef(false);
-  const pending = useRef(false);
-  const id = useId();
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const popup = useRef(null), locked = useRef(false), alive = useRef(false), pending = useRef(false);
 
   async function refresh() {
     const next = await (await cloudRequest('/status')).json();
@@ -95,6 +94,15 @@ export default function CloudMenu({getSnapshot, onRestore}) {
       } catch (failure) { child.close(); popup.current = null; throw failure; }
     });
   }
+
+  return {status, projects, setProjects, busy, error, notice, setNotice, refresh, run, signIn};
+}
+
+export default function CloudMenu({session, getSnapshot, onRestore}) {
+  const {status, projects, setProjects, busy, error, notice, setNotice, refresh, run, signIn} = session;
+  const [name, setName] = useState('');
+  const dialog = useRef(null), trigger = useRef(null);
+  const id = useId();
 
   function close() { dialog.current?.close(); trigger.current?.focus(); }
   if (status?.enabled !== true) return null;

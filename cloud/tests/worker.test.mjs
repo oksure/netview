@@ -93,7 +93,8 @@ async function expectPage(result, status, outcome) {
 
 test('disabled by default: the committed config without secrets reports enabled:false and touches nothing', async t => {
   t.mock.method(globalThis, 'fetch', () => assert.fail('disabled cloud must not fetch'));
-  assert.notEqual(wrangler.vars.CLOUD_ENABLED, 'true');
+  // The committed flag may be on; without provider secrets the deployed config still stays off.
+  assert.ok(['true', 'false'].includes(wrangler.vars.CLOUD_ENABLED));
   const forbidden = () => { throw new Error('disabled cloud must not read D1 or R2'); };
   const deployed = {...wrangler.vars, get DB() { return forbidden(); }, get CLOUD_BUCKET() { return forbidden(); }};
   for (const env of [deployed, {}, {...wrangler.vars, CLOUD_ENABLED: undefined}]) {
@@ -474,6 +475,14 @@ test('Google callback exchanges the code with PKCE and keeps only sub and displa
   assert.deepEqual((await expect(status, 200)).account, {provider: 'google', name: 'Google Owner', deleting: false});
 });
 
+test('GitHub Enterprise Managed User logins (with an underscore) can sign in', async t => {
+  const fixture = await setup(t), {db, env} = fixture;
+  githubMock(t, {identity: {id: 777, login: 'octo_corp'}});
+  const flow = await begin(fixture, 'github');
+  await expectPage(await handleCloud(callbackRequest(flow), env), 200, 'ok');
+  assert.equal(db.prepare("SELECT display_name FROM cloud_accounts WHERE provider_subject = '777'").get().display_name, 'octo_corp');
+});
+
 test('the same login again reuses the account, and equal subjects at different providers stay separate', async t => {
   const fixture = await setup(t), {db, env, count} = fixture;
   for (const name of ['First Name', 'Renamed‮\u0000 Owner']) {
@@ -581,9 +590,26 @@ test('repeated logins retain at most five hashed sessions, and an account-scoped
   assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_sessions WHERE owner = ?').get(owner).total, 5);
 });
 
+test('one client cannot hold more than five pending sign-ins, and the key needs the salt', async t => {
+  const {env, db, request} = await setup(t);
+  const salted = {...env, NETVIEW_CLIENT_SALT: 'offline-salt-0123456789abcdef0123456789'};
+  const from = (ip, e = salted) => handleCloud(request('/oauth/github/start', {method: 'POST', user: null, headers: {'CF-Connecting-IP': ip}}), e);
+  for (let index = 0; index < 5; index++) await expect(await from('203.0.113.9'), 200);
+  await expect(await from('203.0.113.9'), 429, 'sign_in_busy');
+  await expect(await from('2001:db8:1:2::5'), 200);
+  await expect(await from('2001:db8:1:2::6'), 200);
+  const clients = db.prepare('SELECT DISTINCT client FROM cloud_oauth').all().map(row => row.client);
+  assert.equal(clients.length, 2);
+  for (const client of clients) assert.match(client, /^[0-9a-f]{64}$/);
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM cloud_oauth').all()), /203\.0\.113|2001:db8/);
+  await expect(await from('198.51.100.7', env), 503, 'sign_in_unavailable');
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_oauth').get().total, 7);
+});
+
 test('OAuth pending states are bounded and logout/expiry revoke opaque sessions', async t => {
   const {db, call} = await setup(t);
-  for (let index = 0; index < 100; index++) db.prepare("INSERT INTO cloud_oauth VALUES (?, 'google', ?, ?)").run(String(index), 'offline', timestamp() + 300);
+  const fill = db.prepare("INSERT INTO cloud_oauth (state, provider, verifier, expires) VALUES (?, 'google', ?, ?)");
+  for (let index = 0; index < 1000; index++) fill.run(String(index), 'offline', timestamp() + 300);
   for (const provider of ['github', 'google']) await expect(await call(`/oauth/${provider}/start`, {method: 'POST', user: null}), 429, 'sign_in_busy');
   const result = await call('/logout', {method: 'POST'});
   await expect(result, 200);

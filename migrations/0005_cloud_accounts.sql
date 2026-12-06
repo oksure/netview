@@ -41,7 +41,9 @@ CREATE TABLE IF NOT EXISTS cloud_oauth (
   state TEXT PRIMARY KEY NOT NULL,
   provider TEXT NOT NULL CHECK (provider IN ('github', 'google')),
   verifier TEXT NOT NULL,
-  expires INTEGER NOT NULL
+  expires INTEGER NOT NULL,
+  -- Keyed hash of the client's address prefix ('' when the edge gave none).
+  client TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS cloud_projects (

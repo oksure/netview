@@ -1,4 +1,7 @@
 import { handleCloud } from './cloud/worker.js';
+import { clientPrefix } from './client-prefix.js';
+
+export { clientPrefix };
 
 const OPS = ['neighbors', 'incoming', 'outgoing', 'relations', 'twohop', 'attributes', 'unsupported'];
 const MODEL = 'anthropic/claude-haiku-5.5';
@@ -102,17 +105,6 @@ ON CONFLICT(day, client) DO UPDATE SET reserved = reserved + 1 WHERE reserved < 
 RETURNING reserved`;
 const PRUNE_CLIENTS = 'DELETE FROM ai_client_usage WHERE day < ?';
 
-export function clientPrefix(ip) {
-  if (typeof ip !== 'string' || !ip.trim()) return null;
-  ip = ip.trim().toLowerCase();
-  const v4 = ip.match(/(\d{1,3}(?:\.\d{1,3}){3})$/u);
-  if (v4) return v4[1];
-  if (!ip.includes(':')) return null;
-  const [head, tail] = ip.split('::');
-  const a = head ? head.split(':') : [], b = tail ? tail.split(':') : [];
-  const groups = tail === undefined ? a : [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b];
-  return `${groups.slice(0, 4).map(g => g.padStart(4, '0')).join(':')}::/64`;
-}
 
 // Keyed hash of day and prefix: rows hold no address, and without the secret a day's keys cannot be
 // linked to another day's. Whoever holds the secret could still test candidate IPv4 addresses.

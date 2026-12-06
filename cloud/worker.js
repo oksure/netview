@@ -1,7 +1,10 @@
 // Optional, native Worker subrouter. It shares the service D1 (`DB`) through its own
 // cloud_* tables (migrations/0005_cloud_accounts.sql) and never reads the inference
-// tables or credentials. It stays off unless CLOUD_ENABLED is exactly "true".
-export const LIMITS = Object.freeze({projects: 3, bytes: 50_000_000, projectBytes: 12 * 1024 * 1024, writesPerDay: 30});
+// tables or the inference key; it shares only NETVIEW_CLIENT_SALT for client keys. It stays off unless CLOUD_ENABLED is exactly "true".
+import {clientPrefix} from '../client-prefix.js';
+
+export const LIMITS = Object.freeze({projects: 3, bytes: 50_000_000, projectBytes: 12 * 1024 * 1024, writesPerDay: 30,
+  pendingFlows: 1000, pendingPerClient: 5});
 const PREFIX = '/api/cloud';
 const SESSION = '__Host-netview-cloud';
 const OAUTH = '__Host-netview-oauth';
@@ -51,7 +54,7 @@ const PROVIDERS = Object.freeze({
         'X-GitHub-Api-Version': '2022-11-28',
       }});
       if (!Number.isSafeInteger(user.id) || user.id < 1 || typeof user.login !== 'string' ||
-          !/^[A-Za-z0-9-]{1,39}$/.test(user.login)) fail(502, 'identity_unavailable');
+          !/^[A-Za-z0-9_-]{1,39}$/.test(user.login)) fail(502, 'identity_unavailable');
       return {subject: String(user.id), name: user.login};
     },
   },
@@ -167,13 +170,26 @@ function provider(env, name) {
   return PROVIDERS[name];
 }
 
-async function start(env, name) {
-  const config = provider(env, name), state = random(), verifier = random();
+// Pending sign-ins are capped per client so one address cannot fill the global table.
+// The key is an HMAC of the IPv4 address or IPv6 /64 under the service salt; no address is stored.
+async function flowClient(request, env) {
+  const prefix = clientPrefix(request.headers.get('CF-Connecting-IP'));
+  if (!prefix) return '';
+  if (typeof env.NETVIEW_CLIENT_SALT !== 'string' || env.NETVIEW_CLIENT_SALT.length < 32) fail(503, 'sign_in_unavailable');
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.NETVIEW_CLIENT_SALT),
+    {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`oauth|${prefix}`));
+  return [...new Uint8Array(mac)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function start(request, env, name) {
+  const config = provider(env, name), state = random(), verifier = random(), client = await flowClient(request, env);
   await env.DB.prepare('DELETE FROM cloud_oauth WHERE expires <= ?').bind(now()).run();
   await env.DB.prepare('DELETE FROM cloud_daily_writes WHERE day < ?').bind(new Date().toISOString().slice(0, 10)).run();
-  const row = await env.DB.prepare(`INSERT INTO cloud_oauth (state, provider, verifier, expires)
-    SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM cloud_oauth) < 100 RETURNING state`)
-    .bind(await hash(state), name, verifier, now() + 300).first();
+  const row = await env.DB.prepare(`INSERT INTO cloud_oauth (state, provider, verifier, expires, client)
+    SELECT ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM cloud_oauth) < ${LIMITS.pendingFlows}
+    AND (? = '' OR (SELECT COUNT(*) FROM cloud_oauth WHERE client = ?) < ${LIMITS.pendingPerClient}) RETURNING state`)
+    .bind(await hash(state), name, verifier, now() + 300, client, client, client).first();
   if (!row) fail(429, 'sign_in_busy');
   const url = new URL(config.authorize);
   url.search = new URLSearchParams({client_id: config.credentials(env)[0], redirect_uri: redirectUri(env, name),
@@ -346,7 +362,7 @@ export async function handleCloud(request, env) {
   }
   try {
     sameOrigin(request, env, !['GET', 'HEAD'].includes(request.method));
-    if (oauth?.[2] === 'start' && request.method === 'POST') return await start(env, oauth[1]);
+    if (oauth?.[2] === 'start' && request.method === 'POST') return await start(request, env, oauth[1]);
     const providers = cloudProviders(env);
     let account;
     try { account = await auth(request, env); }
