@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
+import re
+ANALYTICS = re.compile(r'^https://(static\.cloudflareinsights\.com|umami\.hwpark\.net)/')
 
 parser = argparse.ArgumentParser()
 parser.add_argument('url')
@@ -13,6 +15,7 @@ base = args.url.rstrip('/')
 with sync_playwright() as pw, TemporaryDirectory() as tmp:
   browser = pw.chromium.launch(executable_path='/usr/bin/microsoft-edge', headless=True)
   page = browser.new_page(viewport={'width':1440, 'height':900})
+  page.route(ANALYTICS, lambda r: r.abort())  # keep QA runs out of the visit counts and POST checks
   failures, posts = [], []
   page.on('pageerror', lambda e: failures.append(str(e)))
   page.on('request', lambda r: posts.append((r.url,r.post_data)) if r.method=='POST' else None)
@@ -67,6 +70,7 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   page.get_by_role('button',name='저장된 세션 열기').click()
   expect(page.get_by_role('button',name='모든 핀 해제')).to_have_text('1')
   phone=browser.new_page(viewport={'width':390,'height':844})
+  phone.route(ANALYTICS, lambda r: r.abort())
   phone.on('pageerror', lambda e: failures.append(str(e)))
   phone.on('request',lambda r: posts.append((r.url,r.post_data)) if r.method=='POST' else None)
   phone.goto(base,wait_until='networkidle')

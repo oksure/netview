@@ -2,10 +2,13 @@
 import sys
 from time import perf_counter
 from playwright.sync_api import sync_playwright, expect
+import re
+ANALYTICS = re.compile(r'^https://(static\.cloudflareinsights\.com|umami\.hwpark\.net)/')
 
 with sync_playwright() as pw:
   browser=pw.chromium.launch(executable_path='/usr/bin/microsoft-edge',headless=True)
   page=browser.new_page(viewport={'width':1440,'height':900})
+  page.route(ANALYTICS, lambda r: r.abort())  # keep QA runs out of the visit counts and POST checks
   sends=[]
   page.on('request',lambda r:sends.append(r.url) if r.method=='POST' else None)
   page.goto(sys.argv[1],wait_until='networkidle')

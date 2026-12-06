@@ -2,6 +2,8 @@
 import argparse
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+import re
+ANALYTICS = re.compile(r'^https://(static\.cloudflareinsights\.com|umami\.hwpark\.net)/')
 
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
@@ -12,6 +14,7 @@ with sync_playwright() as p:
   browser = p.chromium.launch(executable_path="/usr/bin/microsoft-edge", headless=True)
   for mobile in (False, True):
     page = browser.new_page(viewport={"width": 390 if mobile else 1440, "height": 850})
+    page.route(ANALYTICS, lambda r: r.abort())  # keep QA runs out of the visit counts and POST checks
     errors, posts = [], []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("request", lambda r: posts.append((r.url, r.post_data)) if r.method == "POST" else None)

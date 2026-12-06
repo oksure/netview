@@ -27,11 +27,13 @@ test('analytics loads only on the production host', () => {
   assert.equal(umami['data-exclude-hash'], 'true');
 });
 
-test('CSP allows exactly the analytics hosts and nothing else external', () => {
+test('CSP names only the analytics hosts, in every directive', () => {
   const csp = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8').match(/Content-Security-Policy: (.*)/)[1];
   const dir = name => csp.split(';').map(s => s.trim()).find(s => s.startsWith(name + ' ')).split(/\s+/).slice(1);
   assert.deepEqual(dir('script-src'), ["'self'", 'https://static.cloudflareinsights.com', 'https://umami.hwpark.net']);
   // Cloudflare's edge-injected beacon reports to this origin's /cdn-cgi/rum.
   assert.deepEqual(dir('connect-src'), ["'self'", 'https://umami.hwpark.net']);
   assert.deepEqual(dir('default-src'), ["'self'"]);
+  const external = csp.split(';').flatMap(d => d.trim().split(/\s+/).slice(1)).filter(v => /^(https?:|wss?:|\*)/.test(v) || v.includes('.'));
+  assert.deepEqual([...new Set(external)].sort(), ['https://static.cloudflareinsights.com', 'https://umami.hwpark.net']);
 });
