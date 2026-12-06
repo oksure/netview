@@ -1,6 +1,7 @@
 // An edge's own direction wins over the graph default (CSV imports may mix both).
 export const edgeDirected = (g, edge) => edge.directed ?? g.directed;
-export const hasDirectedEdge = g => g.edges.some(edge => edgeDirected(g, edge));
+// With no edges there is nothing to override the graph default (same rule as inquiry.js).
+export const hasDirectedEdge = g => g.edges.length ? g.edges.some(edge => edgeDirected(g, edge)) : !!g.directed;
 
 // Keep complete observed simple paths at this deliberately small (1-2 hop) scope.
 function pathsFrom(g, center, excluded, direction, hops) {

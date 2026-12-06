@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareNeighborhoods } from '../src/compare.js';
+import { compareNeighborhoods, hasDirectedEdge } from '../src/compare.js';
 import { supply, citations } from '../src/datasets/synthetic.js';
 
 const ids = result => Object.fromEntries(Object.entries(result.groups).map(([key, entries]) => [key, entries.map(entry => entry.node.id)]));
@@ -127,4 +127,10 @@ test('each edge keeps its own direction over the graph default', () => {
     { source: 'Y', target: 'B', relation: 'r', row: 3 }] };
   assert.deepEqual(compareNeighborhoods(h, 'A', 'B', { direction: 'upstream' }).groups.common.map(r => r.node.id), ['Y']);
   assert.deepEqual(compareNeighborhoods(h, 'A', 'B', { direction: 'downstream' }).groups.aOnly.map(r => r.node.id), ['Y']);
+});
+
+test('an edgeless graph keeps its declared direction', () => {
+  assert.equal(hasDirectedEdge({ directed: true, nodes: [{ id: 'a' }], edges: [] }), true);
+  assert.equal(hasDirectedEdge({ directed: false, nodes: [{ id: 'a' }], edges: [] }), false);
+  assert.equal(hasDirectedEdge({ directed: true, nodes: [], edges: [{ source: 'a', target: 'b', directed: false }] }), false);
 });
