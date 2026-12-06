@@ -566,7 +566,7 @@ test('new release config has no Workers AI binding or embedded OpenRouter key', 
 test('one shared D1 and one private bucket; cloud stays off and holds no secrets in config', async () => {
   const config = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   assert.deepEqual(config.d1_databases.map(d => [d.binding, d.database_name]), [['DB', 'netview-lab-usage']]);
-  assert.deepEqual(config.r2_buckets, [{ binding: 'CLOUD_BUCKET', bucket_name: 'netview-cloud' }]);
+  assert.deepEqual(config.r2_buckets, [{ binding: 'CLOUD_BUCKET', bucket_name: 'netview' }]);
   assert.notEqual(config.vars.CLOUD_ENABLED, 'true');
   assert.equal(config.vars.CLOUD_ORIGIN, 'https://netview.hwpark.net');
   // Provider client IDs and secrets are Worker secrets, set at deploy time, not repository config.

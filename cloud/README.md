@@ -57,7 +57,7 @@ available. If the host ever sets COOP itself, use `same-origin-allow-popups`.
   enabling. It only creates tables, indexes and triggers. D1 must support
   transactional `batch`, foreign keys, STRICT tables, triggers, and
   `INSERT`/`UPDATE`/`DELETE ... RETURNING`.
-- **R2:** a dedicated private bucket `netview-cloud`, bound as `CLOUD_BUCKET`
+- **R2:** a dedicated private bucket `netview`, bound as `CLOUD_BUCKET`
   in `wrangler.jsonc`. Keep public `r2.dev` access disabled, attach no public
   custom domain, and do not expose it through another Worker. Do not configure
   lifecycle rules that delete live objects. There are no object URLs, presigned
@@ -100,7 +100,7 @@ consent) consumes the state and never reaches the token endpoint.
 | `NETVIEW_GOOGLE_CLIENT_ID` | secret | Google OAuth web client ID (set with `wrangler secret put`, not committed) |
 | `NETVIEW_GOOGLE_CLIENT_SECRET` | **secret** | Google OAuth client secret |
 | `DB` | D1 binding | `netview-lab-usage` (shared) |
-| `CLOUD_BUCKET` | R2 binding | `netview-cloud` |
+| `CLOUD_BUCKET` | R2 binding | `netview` |
 
 A provider is offered only when its client ID and a secret of at least 20
 characters are both present; `/status` lists the available providers. With no
@@ -130,7 +130,7 @@ cookie/popup behavior, R2 privacy and the D1 migration before enabling.
    `npx wrangler d1 execute netview-lab-usage --remote --command "SELECT name FROM sqlite_schema WHERE name LIKE 'cloud%'"`
 2. Apply the migration:
    `npx wrangler d1 execute netview-lab-usage --remote --file migrations/0005_cloud_accounts.sql`
-3. Create the private bucket before any deploy: `npx wrangler r2 bucket create netview-cloud`,
+3. Create the private bucket before any deploy: `npx wrangler r2 bucket create netview`,
    then confirm public access stays disabled.
 4. Register the GitHub OAuth App and set its client ID with `wrangler secret put CLOUD_GITHUB_CLIENT_ID`.
 5. Set the secrets: `npx wrangler secret put CLOUD_GITHUB_CLIENT_SECRET` and

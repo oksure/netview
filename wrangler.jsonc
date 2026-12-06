@@ -23,7 +23,7 @@
   "r2_buckets": [
     {
       "binding": "CLOUD_BUCKET",
-      "bucket_name": "netview-cloud"
+      "bucket_name": "netview"
     }
   ],
   "vars": {
