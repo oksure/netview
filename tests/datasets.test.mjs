@@ -170,7 +170,7 @@ test('Davis retains 18 women, 14 events and only unweighted cross-partition atte
 test('Orbit is the unchanged existing fictional sample, not a converted classic graph', () => {
   assert.equal(byKey('orbit'), orbit);
   assert.equal(orbit.name, 'Orbit Sessions');
-  assert.equal(catalog.find(entry => entry.key === 'orbit').url, './src/sample.js');
+  assert.equal(catalog.find(entry => entry.key === 'orbit').url, './dataset-notices.txt');
   assert.match(catalog.find(entry => entry.key === 'orbit').source, /fictional/);
 });
 

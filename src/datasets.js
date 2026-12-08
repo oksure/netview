@@ -41,7 +41,7 @@ export const catalog = [
   },
   {
     key: 'orbit', graph: orbit,
-    source: 'Built-in fictional Orbit Sessions example', url: './src/sample.js',
+    source: 'Built-in fictional Orbit Sessions example', url: './dataset-notices.txt',
   },
   {
     key: 'supply', graph: supply,

@@ -440,13 +440,17 @@ export default function ForceGraphCanvas({
       camera.pendingFit = false;
       smoothFit(0);
     }
+    if (!showLabels) {
+      labelIdsRef.current = new Set();
+      return;
+    }
     const priority = new Set(highlightNodeIds);
     if (selectedNodeId) priority.add(selectedNodeId);
     if (hoverNodeId) priority.add(hoverNodeId);
     ctx.font = `${11 / Math.max(scale, 0.01)}px ${palette.font}`;
     labelIdsRef.current = visibleLabelIds(filteredData.nodes, scale,
       (node: GraphNode) => ctx.measureText(labelText(node)).width * scale, priority);
-  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims, camera, palette, smoothFit]);
+  }, [filteredData.nodes, highlightNodeIds, selectedNodeId, hoverNodeId, labelText, dims, camera, palette, smoothFit, showLabels]);
 
   const fitGeometry = useCallback(() => smoothFit(0), [smoothFit]);
 
