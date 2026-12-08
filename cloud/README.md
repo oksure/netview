@@ -262,34 +262,41 @@ favors bounded, recoverable reservations over optimistic rollback:
 - A failed upload/metadata commit retains its reservation. It can appear as an
   incomplete save. Refresh before retrying; an ambiguous response may already
   have saved successfully. Delete an incomplete project to reclaim its quota.
-- A project is removed from D1 only after R2 deletion succeeds. Failed deletion
-  remains retryable and does not free quota prematurely.
+  When the R2 put itself throws or times out, the Worker also deletes that key
+  at once (best effort; the row stays `pending`, so this never breaks a ready
+  project).
+- Deleting one project removes its share and drops the row back to `pending`
+  in one D1 batch, then deletes the R2 object, then the row. If the last step
+  fails, the project shows as incomplete (not loadable or shareable) and the
+  delete can be retried; it never stays `ready` with no object behind it.
 - Account deletion first marks the account deleting. Reads and saves then fail
   closed. All project rows and sessions are retained until **every** R2 delete
   succeeds; the final metadata/session/account removal uses one D1 batch.
   Partial failure displays a retry button. Already-deleted R2 objects can be
-  deleted again safely; another owner's objects are never listed/deleted.
-- A mutation lock has **no automatic expiry**. If the Worker is terminated
-  mid-mutation, or lock release fails, writes/deletion remain blocked rather
-  than risking a late R2 put after account deletion. Reads of ready projects
-  may still work. This can require operator intervention; do not represent it
-  as self-healing or silently unlock it on a retry.
+  deleted again safely. Besides the keys of known rows, it lists the owner's own
+  `private/<owner>/` prefix, so an object from an ambiguous put that landed
+  late is removed too; another owner's objects are never listed or deleted.
+- A mutation lock records when it was taken (`<unix seconds>:<uuid>` in the
+  `mutation` column) and is taken over after `LOCK_SECONDS` (15 minutes). A
+  locked step is a few D1 queries and at most one 12 MB R2 put, so the bound is
+  far beyond any live request, while a Worker that died mid-save, or a final
+  unlock that failed, no longer blocks the account for good. A lock written
+  before this change (no time part) is stamped with the current time on the
+  first blocked attempt and expires 15 minutes later. A save whose row was
+  removed while it ran (account deleted after a takeover) deletes its own object.
 
-For an interrupted lock, an authorized operator must first disable cloud
-mutations and establish that the original invocation and any R2 operations
-have ended. Inspect that specific account's D1 project rows and private object
-keys, retain ambiguous reservations, reconcile any incomplete objects, then
-clear only its mutation lock. Re-enable and use the normal authenticated delete
-or account-delete flow. Never blindly expire locks, bulk-delete the bucket,
-remove reservations first, or use recovery to bypass ownership checks.
-The module provides no public/admin recovery endpoint.
+An operator can still clear one account's lock early with
+`UPDATE cloud_accounts SET mutation = NULL WHERE owner = ?`, but only after
+establishing that the original invocation has ended; then use the normal
+authenticated delete or account-delete flow. Never bulk-delete the bucket,
+remove reservations first, or use recovery to bypass ownership checks. The
+module provides no public/admin recovery endpoint.
 
 The 3-project/byte limits are per account, not per deployment. There is no
 global storage/billing cap, allowlist, or scheduler. Disabling the feature does
 not purge retained private objects. The operator must separately decide
-deployment-level abuse controls, monitoring and backup retention, and whether
-the manual interrupted-lock recovery requirement is acceptable. If not, keep
-cloud disabled.
+deployment-level abuse controls, monitoring and backup retention, and keep
+cloud disabled until that is settled.
 
 ## Offline Verification
 

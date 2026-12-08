@@ -4,8 +4,9 @@ const ROOT = '/api/cloud';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export async function cloudRequest(path, options = {}) {
+  const timeout = AbortSignal.timeout(30000);
   const result = await fetch(`${ROOT}${path}`, {...options, credentials: 'same-origin', cache: 'no-store',
-    redirect: 'error', signal: AbortSignal.timeout(30000),
+    redirect: 'error', signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     headers: {'Content-Type': 'application/json', ...options.headers}});
   if (!result.ok) {
     const error = new Error('Cloud request failed.');
@@ -23,9 +24,20 @@ export async function saveCloud(name, {graph, view}) {
   return (await cloudRequest('/projects', {method: 'POST', body: JSON.stringify({name, snapshot})})).json();
 }
 
-export async function loadCloud(id) {
+// `signal` cancels the download; a cancelled load rejects and never returns a session.
+export async function loadCloud(id, {signal} = {}) {
   if (!UUID.test(id)) throw new Error('Invalid project.');
-  return readSnapshot(await cloudRequest(`/projects/${id}`));
+  const session = await readSnapshot(await cloudRequest(`/projects/${id}`, signal ? {signal} : {}));
+  signal?.throwIfAborted();
+  return session;
+}
+
+// Which signed-in account a status describes, so a list loaded for one account is never
+// shown under another. Built from the linked identities, the provider and the handle.
+export function accountKey(account) {
+  if (!account) return '';
+  const identities = (account.identities ?? []).map(item => `${item.provider}:${item.name}`).sort();
+  return JSON.stringify([account.provider, account.handle ?? null, identities]);
 }
 
 // Same limits and checks for a private project and a shared one: the bytes are untrusted.

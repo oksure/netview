@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {cloudConfigured, cloudProviders, handleCloud, LIMITS} from '../worker.js';
+import {cloudConfigured, cloudProviders, handleCloud, LIMITS, LOCK_SECONDS} from '../worker.js';
 
 // The cloud tables live in the shared service D1, next to the inference tables.
 const schema = await readFile(new URL('../../schema.sql', import.meta.url), 'utf8');
@@ -50,6 +50,13 @@ async function setup(t) {
         size: Buffer.byteLength(body), body: new Response(body).body,
       }; },
       async delete(key) { calls.push(['delete', key]); objects.delete(key); },
+      // R2 pages a listing; two keys per page exercise the cursor.
+      async list({prefix, cursor}) {
+        calls.push(['list', prefix]);
+        const keys = [...objects.keys()].filter(key => key.startsWith(prefix)).sort(), start = Number(cursor ?? 0);
+        const truncated = start + 2 < keys.length;
+        return {objects: keys.slice(start, start + 2).map(key => ({key})), truncated, ...(truncated ? {cursor: String(start + 2)} : {})};
+      },
     }};
   const tokens = {alice: 'A'.repeat(43), bob: 'B'.repeat(43)};
   const owners = {alice: crypto.randomUUID(), bob: crypto.randomUUID()};
@@ -247,7 +254,7 @@ test('ambiguous R2 put and D1 commit failures retain metadata and quota for priv
   assert.doesNotMatch(JSON.stringify(failed), /secret/);
   const first = db.prepare('SELECT * FROM cloud_projects').get();
   assert.equal(first.state, 'pending');
-  assert.equal(objects.size, 1);
+  assert.equal(objects.size, 0, 'the ambiguous write is removed at once; the pending row stays for the quota');
   await expect(await call(`/projects/${first.id}`), 409, 'project_incomplete');
   env.CLOUD_BUCKET.delete = async () => { throw new Error('delete failed'); };
   await expect(await call(`/projects/${first.id}`, {method: 'DELETE'}), 503);
@@ -282,9 +289,76 @@ test('mutations serialize slow upload against save, project delete, and account 
   release();
   await expect(await pending, 201);
   assert.equal(db.prepare('SELECT mutation FROM cloud_accounts WHERE owner = ?').get(owners.alice).mutation, null);
-  db.prepare("UPDATE cloud_accounts SET mutation = 'interrupted' WHERE owner = ?").run(owners.alice);
+});
+
+test('a lock left by a dead request is taken over only after LOCK_SECONDS', async t => {
+  const {db, call, save, owners} = await setup(t);
+  const lock = value => db.prepare('UPDATE cloud_accounts SET mutation = ? WHERE owner = ?').run(value, owners.alice);
+  const held = () => db.prepare('SELECT mutation FROM cloud_accounts WHERE owner = ?').get(owners.alice).mutation;
+  // A recent lock is respected by saves and deletion alike, and left in place.
+  lock(`${timestamp() - LOCK_SECONDS + 60}:live`);
+  await expect(await save(), 409, 'account_busy_or_write_limit');
   await expect(await call('/account', {method: 'DELETE'}), 409);
-  assert.equal(db.prepare('SELECT mutation FROM cloud_accounts WHERE owner = ?').get(owners.alice).mutation, 'interrupted', 'never auto-expire interrupted locks');
+  assert.equal(held(), `${timestamp() - LOCK_SECONDS + 60}:live`);
+  // A lock older than the bound (a Worker that died, or a lost unlock) no longer blocks.
+  lock(`${timestamp() - LOCK_SECONDS - 1}:dead`);
+  await expect(await save(), 201);
+  assert.equal(held(), null);
+  // A lock from before locks carried a time is stamped on first contact, then expires the same way.
+  lock('interrupted');
+  await expect(await save(), 409);
+  const stamped = held();
+  assert.match(stamped, /^\d+:interrupted$/);
+  assert.ok(Math.abs(Number(stamped.split(':')[0]) - timestamp()) <= 2);
+  await expect(await save(), 409);
+  assert.equal(held(), stamped, 'stamped once, not pushed forward');
+  lock(`${timestamp() - LOCK_SECONDS - 1}:interrupted`);
+  await expect(await call('/account', {method: 'DELETE'}), 200);
+});
+
+test('a project whose object is gone but whose row delete failed shows as incomplete and can be retried', async t => {
+  const fixture = await setup(t), {call, save, db, objects, owners} = fixture;
+  await expect(await call('/handle', {method: 'PUT', body: {handle: 'alice-lab'}}), 200);
+  const project = (await expect(await save(), 201)).project;
+  await expect(await call(`/projects/${project.id}/share`, {method: 'PUT', body: {slug: 'gone'}}), 200);
+  fixture.intercept(sql => { if (sql === 'DELETE FROM cloud_projects WHERE id = ? AND owner = ?') throw new Error('D1 failure'); });
+  await expect(await call(`/projects/${project.id}`, {method: 'DELETE'}), 503);
+  fixture.intercept(undefined);
+  assert.equal(objects.has(`private/${owners.alice}/${project.id}.json`), false);
+  const listed = (await expect(await call('/projects'), 200)).projects;
+  assert.deepEqual(listed.map(row => [row.id, row.state, row.share]), [[project.id, 'pending', null]]);
+  await expect(await call(`/projects/${project.id}`), 409, 'project_incomplete');
+  await expect(await call(`/projects/${project.id}/share`, {method: 'PUT', body: {}}), 404, 'project_not_found');
+  await expect(await call(`/projects/${project.id}`, {method: 'DELETE'}), 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM cloud_projects').get().total, 0);
+});
+
+test('an ambiguous put is cleaned up, and account deletion sweeps the owner prefix for late objects', async t => {
+  const {env, db, call, save, objects, owners} = await setup(t);
+  await expect(await save('bob'), 201);
+  const put = env.CLOUD_BUCKET.put;
+  // The put times out from the Worker's view; its write is cleaned up at once.
+  env.CLOUD_BUCKET.put = async (...args) => { await put(...args); throw new Error('timed out'); };
+  await expect(await save(), 503);
+  const row = db.prepare('SELECT * FROM cloud_projects WHERE owner = ?').get(owners.alice);
+  assert.equal(row.state, 'pending');
+  assert.equal(objects.has(`private/${owners.alice}/${row.id}.json`), false);
+  // ...but it may land after that cleanup, and the pending row may be gone by then.
+  objects.set(`private/${owners.alice}/${row.id}.json`, '{}');
+  db.prepare('DELETE FROM cloud_projects WHERE id = ?').run(row.id);
+  for (let index = 0; index < 3; index++) objects.set(`private/${owners.alice}/${crypto.randomUUID()}.json`, '{}');
+  env.CLOUD_BUCKET.put = put;
+  await expect(await call('/account', {method: 'DELETE'}), 200);
+  assert.deepEqual([...objects.keys()].filter(key => key.startsWith(`private/${owners.alice}/`)), []);
+  assert.equal([...objects.keys()].filter(key => key.startsWith(`private/${owners.bob}/`)).length, 1, 'only the owner prefix');
+});
+
+test('a save whose row vanished before commit removes its own object', async t => {
+  const {env, db, save, objects, owners} = await setup(t);
+  const put = env.CLOUD_BUCKET.put;
+  env.CLOUD_BUCKET.put = async (key, ...rest) => { const result = await put(key, ...rest); db.prepare('DELETE FROM cloud_projects WHERE owner = ?').run(owners.alice); return result; };
+  await expect(await save(), 503, 'storage_unavailable');
+  assert.equal(objects.size, 0);
 });
 
 test('account deletion is private, revokes sessions only on success, and retries partial R2 failure', async t => {

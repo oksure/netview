@@ -1,6 +1,6 @@
 import React, {useEffect, useId, useRef, useState} from 'react';
 import {Check, CircleUserRound, Copy, Download, Link2, Link2Off, LogOut, RefreshCw, Save, Share2, Trash2, UserRoundX, X} from 'lucide-react';
-import {cloudRequest, deleteCloud, HANDLE, loadCloud, PROVIDER_NAMES, saveCloud, setHandle, shareProject, SLUG, shareUrl, startSignIn,
+import {accountKey, cloudRequest, deleteCloud, HANDLE, loadCloud, PROVIDER_NAMES, saveCloud, setHandle, shareProject, SLUG, shareUrl, startSignIn,
   suggestHandle, unlinkIdentity, unshareProject} from './client.js';
 import {cn} from '../src/lib/utils';
 import {Button} from '../src/components/ui/button';
@@ -23,11 +23,14 @@ const MARKS = {github: GitHubMark, google: GoogleMark};
 export function useCloudSession({enabled = true} = {}) {
   const [status, setStatus] = useState(null), [projects, setProjects] = useState([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const popup = useRef(null), locked = useRef(false), alive = useRef(false), pending = useRef(false);
+  const popup = useRef(null), locked = useRef(false), alive = useRef(false), pending = useRef(false), shown = useRef('');
 
   async function refresh() {
     const next = await (await cloudRequest('/status')).json();
     if (!alive.current) return;
+    // Another account's list must go before the new one is fetched, whether or not that fetch succeeds.
+    const key = accountKey(next.account);
+    if (key !== shown.current) { shown.current = key; setProjects([]); }
     setStatus(next);
     if (next.account) pending.current = false;
     if (next.account && !next.account.deleting) {
@@ -116,10 +119,14 @@ export default function CloudMenu({session, getSnapshot, onRestore}) {
   const [name, setName] = useState('');
   // Share links: the account's public name, the project whose share panel is open, its slug field.
   const [handleDraft, setHandleDraft] = useState(null), [sharing, setSharing] = useState(null), [slug, setSlug] = useState(''), [copied, setCopied] = useState('');
-  const dialog = useRef(null), trigger = useRef(null);
+  const dialog = useRef(null), trigger = useRef(null), restoring = useRef(null);
   const id = useId();
 
-  function close() { dialog.current?.close(); trigger.current?.focus(); }
+  // Closing the dialog by any route (button, backdrop, Esc) cancels a download in flight,
+  // so a late result never replaces what the user did after closing.
+  useEffect(() => () => restoring.current?.abort(), []);
+  function closed() { restoring.current?.abort(); restoring.current = null; trigger.current?.focus(); }
+  function close() { dialog.current?.close(); }
   if (status?.enabled !== true) return null;
   const account = status.account, providers = (status.providers ?? []).filter(provider => Object.hasOwn(LABELS, provider));
   const identities = (account?.identities ?? []).filter(item => Object.hasOwn(LABELS, item.provider));
@@ -140,7 +147,7 @@ export default function CloudMenu({session, getSnapshot, onRestore}) {
       <CircleUserRound aria-hidden="true"/><span className="buttonLabel">{account ? '계정' : '로그인'}</span>
     </Button>
     <dialog className="m-auto max-h-[calc(100dvh-32px)] w-[400px] max-w-[calc(100%-24px)] overflow-auto rounded-2xl border bg-popover p-5 text-left text-sm text-foreground shadow-xl backdrop:bg-black/40"
-      id={id} ref={dialog} aria-labelledby={`${id}-title`} onClick={event => {
+      id={id} ref={dialog} aria-labelledby={`${id}-title`} onClose={closed} onClick={event => {
         if (event.target === event.currentTarget) {
           const bounds = event.currentTarget.getBoundingClientRect();
           if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
@@ -230,7 +237,13 @@ export default function CloudMenu({session, getSnapshot, onRestore}) {
           <Button variant="outline" size="icon" className={icon} disabled={busy || project.state !== 'ready'} title="불러오기" aria-label={`${project.name} 불러오기`}
             onClick={() => run(async () => {
               if (!window.confirm('지금 보는 네트워크를 이 프로젝트로 바꿀까요?')) return;
-              const session = await loadCloud(project.id);
+              const request = new AbortController();
+              restoring.current = request;
+              let session;
+              try { session = await loadCloud(project.id, {signal: request.signal}); }
+              catch (failure) { if (request.signal.aborted) return; throw failure; }
+              if (request.signal.aborted || restoring.current !== request || !dialog.current?.open) return;
+              restoring.current = null;
               await onRestore({graph: session.graph, view: session.view}); close();
             })}><Download aria-hidden="true"/></Button>
           <Button variant="outline" size="icon" className={icon} disabled={busy} title="삭제" aria-label={`${project.name} 삭제`} onClick={() => run(async () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {authorizationUrl, cloudRequest, deleteCloud, loadCloud, PROVIDER_NAMES, saveCloud, startSignIn, unlinkIdentity} from '../client.js';
+import {accountKey, authorizationUrl, cloudRequest, deleteCloud, loadCloud, PROVIDER_NAMES, saveCloud, startSignIn, unlinkIdentity} from '../client.js';
 import {createSession, MAX_SESSION_BYTES} from '../../src/session.js';
 
 const ID = '42a57bee-55a8-4d22-bdcf-b53d01f0b37a';
@@ -109,4 +109,29 @@ test('link and unlink use their own routes, refuse unknown providers and keep on
   await assert.rejects(unlinkIdentity('google'), error => error.status === 409 && error.code === 'last_identity');
   reply = () => Response.json({error: '<b>not a code</b>'}, {status: 409});
   await assert.rejects(unlinkIdentity('google'), error => error.status === 409 && error.code === undefined);
+});
+
+test('a cancelled project download rejects instead of returning a session to restore', async t => {
+  const source = JSON.stringify(createSession(graph, view));
+  let seen;
+  const reply = () => new Response(source, {headers: {'Content-Type': 'application/json'}});
+  t.mock.method(globalThis, 'fetch', async (url, options) => { seen = options.signal; return reply(); });
+  const early = new AbortController();
+  early.abort();
+  await assert.rejects(loadCloud(ID, {signal: early.signal}), {name: 'AbortError'});
+  assert.equal(seen.aborted, true, 'the abort reaches the request');
+  // Cancelled after the bytes arrived but before the caller resumes: still no session.
+  const late = new AbortController();
+  t.mock.method(globalThis, 'fetch', async () => { queueMicrotask(() => late.abort()); return reply(); });
+  await assert.rejects(loadCloud(ID, {signal: late.signal}), {name: 'AbortError'});
+  assert.deepEqual(await loadCloud(ID, {signal: new AbortController().signal}), createSession(graph, view));
+});
+
+test('the account key changes with the signed-in account and is empty when signed out', () => {
+  const alice = {provider: 'github', name: 'alice', handle: null, identities: [{provider: 'github', name: 'alice'}]};
+  assert.equal(accountKey(null), '');
+  assert.notEqual(accountKey(alice), '');
+  assert.equal(accountKey(alice), accountKey({...alice, identities: [...alice.identities]}));
+  assert.notEqual(accountKey(alice), accountKey({...alice, name: 'bob', identities: [{provider: 'github', name: 'bob'}]}));
+  assert.notEqual(accountKey(alice), accountKey({...alice, provider: 'google', identities: [{provider: 'google', name: 'alice'}]}));
 });

@@ -343,12 +343,25 @@ function page(env, status, result, setCookies = []) {
   return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><title>NetView 로그인</title><p data-result="${result}">${text}</p><script nonce="${nonce}">if(window.opener){window.opener.postMessage({type:'netview-cloud-auth',ok:${ok},result:'${result}'},${origin});window.close()}</script></html>`, {status, headers});
 }
 
+// A lock older than this is taken over. Every locked step is a few D1 queries and at most
+// one R2 put of a 12 MB body, which take seconds; fifteen minutes is far beyond that, so a
+// live holder is not overlapped in practice, while a Worker that died mid-save, or a lost
+// final unlock, frees the account by itself. The token is "<unix seconds>:<uuid>" in the
+// existing TEXT column, so no migration is needed.
+export const LOCK_SECONDS = 15 * 60;
+
 async function mutate(env, account, write, action, deleting = false) {
-  const owner = account.owner, mutation = crypto.randomUUID(), day = new Date().toISOString().slice(0, 10);
+  const owner = account.owner, mutation = `${now()}:${crypto.randomUUID()}`, day = new Date().toISOString().slice(0, 10);
   const row = await env.DB.prepare(`UPDATE cloud_accounts SET mutation = ?
-    WHERE owner = ? AND mutation IS NULL ${deleting ? '' : 'AND deleting = 0'}
-    RETURNING owner`).bind(mutation, owner).first();
-  if (!row) fail(409, 'account_busy_or_write_limit');
+    WHERE owner = ? ${deleting ? '' : 'AND deleting = 0'} AND (mutation IS NULL OR (instr(mutation, ':') > 0
+      AND CAST(substr(mutation, 1, instr(mutation, ':') - 1) AS INTEGER) < ?))
+    RETURNING owner`).bind(mutation, owner, now() - LOCK_SECONDS).first();
+  if (!row) {
+    // A lock written before locks carried a time gets one now, so it expires like any other.
+    await env.DB.prepare("UPDATE cloud_accounts SET mutation = ? || ':' || mutation WHERE owner = ? AND instr(mutation, ':') = 0")
+      .bind(String(now()), owner).run();
+    fail(409, 'account_busy_or_write_limit');
+  }
   try {
     if (write) {
       await env.DB.prepare('DELETE FROM cloud_daily_writes WHERE day < ?').bind(day).run();
@@ -366,10 +379,23 @@ async function mutate(env, account, write, action, deleting = false) {
     return await action();
   }
   finally {
-    // Never expire a lock: a slow/ambiguous R2 write must not overlap deletion.
+    // Only this holder's token is cleared; a lock taken over after LOCK_SECONDS stays with its new holder.
     await env.DB.prepare('UPDATE cloud_accounts SET mutation = NULL WHERE owner = ? AND mutation = ?')
       .bind(owner, mutation).run();
   }
+}
+
+// Every private object of one owner, listed under its own prefix (never the whole bucket).
+async function ownerKeys(env, owner) {
+  if (typeof env.CLOUD_BUCKET.list !== 'function') return [];
+  const keys = [];
+  let cursor;
+  do {
+    const page = await env.CLOUD_BUCKET.list({prefix: `private/${owner}/`, ...(cursor ? {cursor} : {})});
+    for (const object of page.objects) keys.push(object.key);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return keys;
 }
 
 async function projects(request, env, account, id) {
@@ -399,11 +425,23 @@ async function projects(request, env, account, id) {
         (SELECT COALESCE(SUM(bytes), 0) FROM cloud_projects WHERE owner = ?) + ? <= ${LIMITS.bytes} RETURNING id`)
         .bind(project, owner, input.name.trim(), size, timestamp, owner, owner, size).first();
       if (!reserved) fail(409, 'storage_quota');
-      const object = await env.CLOUD_BUCKET.put(keyFor(owner, project), source, {httpMetadata: {contentType: 'application/json'}});
+      let object;
+      try { object = await env.CLOUD_BUCKET.put(keyFor(owner, project), source, {httpMetadata: {contentType: 'application/json'}}); }
+      catch (error) {
+        // An ambiguous put may still land. The row stays 'pending' (never 'ready'), so removing
+        // the key cannot break a saved project; account deletion also sweeps the owner's prefix.
+        try { await env.CLOUD_BUCKET.delete(keyFor(owner, project)); } catch { /* the pending row keeps it in reach */ }
+        throw error;
+      }
       if (!object || object.key !== keyFor(owner, project) || object.size !== size) fail(503, 'storage_unavailable');
       const committed = await db.prepare("UPDATE cloud_projects SET state = 'ready' WHERE id = ? AND owner = ? AND state = 'pending' RETURNING id")
         .bind(project, owner).first();
-      if (!committed) fail(503, 'storage_unavailable');
+      if (!committed) {
+        // With the row gone (the account was deleted meanwhile) nothing else would remove the object.
+        const still = await db.prepare('SELECT 1 AS found FROM cloud_projects WHERE id = ?').bind(project).first();
+        if (!still) await env.CLOUD_BUCKET.delete(keyFor(owner, project));
+        fail(503, 'storage_unavailable');
+      }
       return response({project: {id: project, name: input.name.trim(), bytes: size, state: 'ready', created: timestamp}}, 201);
     });
   }
@@ -419,8 +457,11 @@ async function projects(request, env, account, id) {
         'Content-Disposition': 'attachment; filename="network-session.json"', 'Cross-Origin-Resource-Policy': 'same-origin'}});
     }
     return mutate(env, account, false, async () => {
-      // The share goes first: a deleted project must never stay reachable by its link.
-      await db.prepare('DELETE FROM cloud_shares WHERE project = ? AND owner = ?').bind(id, owner).run();
+      // The share goes first: a deleted project must never stay reachable by its link. The row
+      // drops back to 'pending' with it, so if the object goes but the row delete fails, the
+      // project shows as incomplete (not loadable or shareable) and the delete can be retried.
+      await db.batch([db.prepare('DELETE FROM cloud_shares WHERE project = ? AND owner = ?').bind(id, owner),
+        db.prepare("UPDATE cloud_projects SET state = 'pending' WHERE id = ? AND owner = ?").bind(id, owner)]);
       await env.CLOUD_BUCKET.delete(keyFor(owner, id));
       await db.prepare('DELETE FROM cloud_projects WHERE id = ? AND owner = ?').bind(id, owner).run();
       return response({deleted: true});
@@ -533,8 +574,10 @@ async function deleteAccount(env, account) {
       env.DB.prepare('UPDATE cloud_retired_handles SET owner = NULL WHERE owner = ?').bind(owner)]);
     const rows = await env.DB.prepare('SELECT id FROM cloud_projects WHERE owner = ?').bind(owner).all();
     // Keep *all* metadata until every private deletion succeeds, so a partial
-    // failure can be retried. Never use bucket-wide list/delete or client keys.
-    for (const row of rows.results) await env.CLOUD_BUCKET.delete(keyFor(owner, row.id));
+    // failure can be retried. Never use bucket-wide list/delete or client keys: the
+    // listing covers only this owner's prefix and also finds objects of ambiguous puts.
+    const keys = new Set([...rows.results.map(row => keyFor(owner, row.id)), ...await ownerKeys(env, owner)]);
+    for (const key of keys) await env.CLOUD_BUCKET.delete(key);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM cloud_projects WHERE owner = ?').bind(owner),
       env.DB.prepare('DELETE FROM cloud_sessions WHERE owner = ?').bind(owner),
