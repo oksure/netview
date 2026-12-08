@@ -7,8 +7,8 @@ is selected, whether the selected node and the whole graph are on screen.
   python tests/interaction_browser.py http://localhost:4391/ [--engine chromium|webkit|firefox|all]
       [--monkey N] [--seed S] [--shots DIR] [--scale 1.25] [--touch] [--rfp]
 
-The URL must serve the app for any path (wrangler or the deployed Worker), or share_link
-falls back to serving the root page for the share address itself.
+The URL must serve the app for any path (wrangler or the deployed Worker); against a plain
+static server pass --share-fallback static so share_link can serve the root page for the share address.
 --scale sets the device pixel ratio (Windows laptops often run at 1.25 or 1.5), --touch
 gives tablet and phone a touch screen (coarse pointer, tap and touch drag), and --rfp turns
 on Firefox's resistFingerprinting, which blurs canvas read-back.
@@ -582,6 +582,16 @@ def sc_touch_drag(page, vp):
   mouse = probe.nodes()[a]
   check("mouse misses beyond its reach", not mouse["pinned"] and math.dist((before[a]["x"], before[a]["y"]), (mouse["x"], mouse["y"])) < 1,
         f"{a} grabbed by a mouse {off:.0f} px off centre")
+  # Just beyond the finger reach: the press must pan the camera, not grab the node.
+  far = max(before[a]["r"] + 10, 14) + 6
+  if all(math.dist((before[a]["sx"], before[a]["sy"]), (o["sx"], o["sy"])) > far + 30 for j, o in before.items() if j != a) \
+      and box["x"] + before[a]["sx"] + far < box["x"] + box["width"] - 20:
+    x, y = probe.page_xy(a)
+    touch_drag_js(page, x + far, y, -40, 0)
+    page.wait_for_timeout(100)
+    miss = probe.nodes()[a]
+    check("finger misses beyond its reach", not miss["pinned"] and math.dist((before[a]["x"], before[a]["y"]), (miss["x"], miss["y"])) < 1,
+          f"{a} grabbed by a finger {far:.0f} px off centre")
   before = probe.nodes()
   x, y = probe.page_xy(a)
   touch_drag_js(page, x + off, y, -60, 30)
@@ -644,6 +654,7 @@ def sc_pinch_over_node(page, vp):
   cdp = page.context.new_cdp_session(page)
   def touch(kind, points):
     cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": px, "y": py, "id": i} for i, (px, py) in points.items()]})
+  cam = probe.camera()
   touch("touchStart", {1: (bx, by)})
   touch("touchStart", {1: (bx, by), 2: (x, y)})
   for i in range(1, 13):
@@ -652,6 +663,8 @@ def sc_pinch_over_node(page, vp):
   touch("touchEnd", {})
   page.wait_for_timeout(150)
   check("pinch did not pin the node", not probe.nodes()[a]["pinned"], a)
+  cam2 = probe.camera()
+  check("pinch zoomed the camera", cam and cam2 and cam2["k"] > cam["k"] * 1.05, f"{cam} -> {cam2}")
   return "ok"
 
 

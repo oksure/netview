@@ -579,6 +579,15 @@ export default function ForceGraphCanvas({
     if (hoverNodeId != null && !filteredData.nodes.some(n => n.id === hoverNodeId)) setHover(null);
   }, [filteredData.nodes, hoverNodeId, setHover]);
 
+  // After a zoom or pan under a resting mouse, the node under it may be a different one (or none).
+  const mouseAtRef = useRef<{x: number; y: number} | null>(null);
+  const refreshHover = useCallback(() => {
+    const at = mouseAtRef.current;
+    if (!at || hoverNodeId == null || pressRef.current) return;
+    const node = nodeAt(at.x, at.y, false);
+    if (node?.id !== hoverNodeId) setHover(node, at);
+  }, [hoverNodeId, nodeAt, setHover]);
+
   const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     stopAutomaticFit();
     const press = pressRef.current;
@@ -616,6 +625,7 @@ export default function ForceGraphCanvas({
       return;
     }
     if (press || e.pointerType !== "mouse" || e.buttons) return;
+    mouseAtRef.current = p;
     setHover(nodeAt(p.x, p.y, false), p);
   }, [localPoint, handleNodeDrag, nodeAt, setHover, endPress]);
 
@@ -780,6 +790,7 @@ export default function ForceGraphCanvas({
         d3AlphaMin={dragging ? 0 : 0.004}
         d3AlphaDecay={hot ? 0.7 : 0.0228}
         onEngineStop={handleEngineStop}
+        onZoomEnd={refreshHover}
         onEngineTick={handleEngineTick}
         minZoom={0.02}
         maxZoom={12}
