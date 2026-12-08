@@ -10,7 +10,7 @@ with sync_playwright() as pw:
   page=browser.new_page(viewport={'width':1440,'height':900})
   page.route(ANALYTICS, lambda r: r.abort())  # keep QA runs out of the visit counts and POST checks
   sends=[]
-  page.on('request',lambda r:sends.append(r.url) if r.method=='POST' else None)
+  page.on('request',lambda r:sends.append((r.method,r.url)) if r.method not in ('GET','HEAD','OPTIONS') else None)
   page.goto(sys.argv[1],wait_until='networkidle')
   def file(label, data):
     return {'name':label+'.csv','mimeType':'text/csv','buffer':data.encode()}
@@ -35,6 +35,6 @@ with sync_playwright() as pw:
   expect(dialog.locator('button[type=submit]')).to_be_disabled()
   dialog.locator('button[type=button]').last.click()
   expect(page.get_by_test_id('focus')).to_have_text('Node 1')
-  assert not sends
-  print(f'1,000 nodes / 5,000 edges to first navigation: {elapsed:.2f}s; 50,000-edge file rejected; no POSTs')
+  assert not sends, sends
+  print(f'1,000 nodes / 5,000 edges to first navigation: {elapsed:.2f}s; 50,000-edge file rejected; no writes')
   browser.close()

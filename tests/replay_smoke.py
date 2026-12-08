@@ -1,4 +1,5 @@
-"""Exercise file replay across browser contexts. --ai uses one live inference."""
+"""Exercise file replay across browser contexts. --ai uses one live inference; without it a fixed
+plan stands in for the model, so the saved answer and its offline recompute are still covered."""
 import argparse
 import sys
 import json
@@ -17,6 +18,7 @@ if args.ai and not (args.state and args.state.is_file()):
   sys.exit('--ai needs --state FILE: the storage state of a browser signed in to the site')
 
 base = args.url.rstrip('/')
+PLAN = {'op':'incoming','yearFilter':{'target':'peer','operator':'gte','year':2020}}
 def require_signed_in(page):
   """--state must still hold a live session (sessions last one hour); stop with a clear message if not."""
   account = page.evaluate("() => fetch('/api/cloud/status', {cache: 'no-store'}).then(r => r.json()).then(s => s.account)")
@@ -32,6 +34,11 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   failures, posts = [], []
   page.on('pageerror', lambda e: failures.append(str(e)))
   page.on('request', lambda r: posts.append((r.url,r.post_data)) if r.method=='POST' else None)
+  if not args.ai:
+    # No model and no account: the cloud module reads as off, and /api/ask answers with the plan
+    # the live model returns for this question. The page still computes the answer and evidence.
+    page.route(base+'/api/cloud/status', lambda r: r.fulfill(json={'enabled':False}))
+    page.route(base+'/api/ask', lambda r: r.fulfill(json=PLAN, headers={'Cache-Control':'no-store'}))
   page.goto(base+'/#sample=citations&node=p17&scope=ego', wait_until='networkidle')
   if args.ai:
     require_signed_in(page)
@@ -42,18 +49,19 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   expect(page.get_by_role('button',name='이웃 펼치기: A graph methods survey')).to_have_attribute('aria-pressed','true')
   page.get_by_role('button',name='선택 노드 핀 전환').click()
   expect(page.get_by_role('button',name='모든 핀 해제')).to_have_text('1')
+  question='이 논문을 인용한 논문 중 2020년 이후 것은?'
+  page.get_by_role('textbox',name='AI 질문').fill(question)
+  with page.expect_response(lambda r:r.url.endswith('/api/ask'),timeout=45000) as result:
+    page.get_by_role('button',name='질문 보내기').click()
+  actual=result.value.json()
   if args.ai:
-    page.get_by_role('textbox',name='AI 질문').fill('이 논문을 인용한 논문 중 2020년 이후 것은?')
-    with page.expect_response(lambda r:r.url.endswith('/api/ask'),timeout=45000) as result:
-      page.get_by_role('button',name='질문 보내기').click()
-    actual=result.value.json()
     print('production year-filter plan:', actual)
     assert result.value.headers.get('x-netview-generation','').startswith('gen-')
-    assert actual=={'op':'incoming','yearFilter':{'target':'peer','operator':'gte','year':2020}}
-    expect(page.locator('article')).to_contain_text('Mapping supplier ties')
-    expect(page.locator('article')).to_contain_text('#4')
+  assert actual==PLAN, actual
+  expect(page.locator('article')).to_contain_text('Mapping supplier ties')
+  expect(page.locator('article')).to_contain_text('#4')
   page.get_by_role('checkbox',name='AI 허용').uncheck()
-  assert len(posts)==int(args.ai), posts
+  assert [u for u,_ in posts]==[base+'/api/ask'], posts
   page.get_by_role('button',name='세션 및 내보내기').click()
   page.get_by_role('button',name='현재 세션 저장').click()
   expect(page.locator('.sessionStatus')).to_contain_text('저장했습니다')
@@ -69,6 +77,10 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   assert 'p19' in saved['view']['expanded'] and saved['sourceKey']=='citations'
   assert saved['view']['aiAllowed'] is False and saved['view']['layout']['camera']['k']>0
   assert any(n['id']=='p17' and n['pinned'] for n in saved['view']['layout']['nodes'])
+  answers=dict(saved['view']['answers'])
+  assert answers['p17']['q']==question and answers['p17']['plan']==PLAN, answers
+  assert 'Mapping supplier ties' in answers['p17']['body'] and answers['p17']['rowIds'], answers['p17']
+  camera=saved['view']['layout']['camera']
   png=download('현재 화면 PNG','graph.png')
   assert png.read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'
   # SessionMenu must pass the theme background, so the export is never a transparent PNG.
@@ -84,6 +96,7 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   page.get_by_role('button',name='세션 및 내보내기').click()
   page.get_by_role('button',name='저장된 세션 열기').click()
   expect(page.get_by_role('button',name='모든 핀 해제')).to_have_text('1')
+  expect(page.locator('article')).to_contain_text('Mapping supplier ties')
   phone=browser.new_page(viewport={'width':390,'height':844})
   phone.route(ANALYTICS, lambda r: r.abort())
   phone.on('pageerror', lambda e: failures.append(str(e)))
@@ -94,9 +107,18 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   expect(phone.get_by_test_id('focus')).to_have_text('Flow foundations')
   expect(phone.get_by_role('button',name='모든 핀 해제')).to_have_text('1')
   expect(phone.get_by_role('checkbox',name='AI 허용')).not_to_be_checked()
-  if args.ai:
-    phone.get_by_role('button',name='AI 없이 다시 계산').click()
-    expect(phone.locator('article')).to_contain_text('Mapping supplier ties')
+  expect(phone.get_by_role('button',name='이웃 펼치기: A graph methods survey')).to_have_attribute('aria-pressed','true')
+  # The saved camera comes back as it was on the desktop, not a fresh fit to the phone screen.
+  phone.wait_for_function("() => window.__netviewGraph?.camera() && !window.__netviewGraph.animating()", timeout=10000)
+  restored=phone.evaluate("() => window.__netviewGraph.camera()")
+  assert abs(restored['k']-camera['k'])<1e-6*camera['k'] and abs(restored['x']-camera['x'])<0.5 and abs(restored['y']-camera['y'])<0.5, (restored,camera)
+  # The saved question and answer come back without any request, and recompute stays offline.
+  expect(phone.locator('article')).to_contain_text(question)
+  expect(phone.locator('article')).to_contain_text('Mapping supplier ties')
+  phone.get_by_role('button',name='AI 없이 다시 계산').click()
+  expect(phone.get_by_role('status')).to_contain_text('같은 데이터와 조건으로 다시 계산했습니다.')
+  expect(phone.locator('article')).to_contain_text('Mapping supplier ties')
+  expect(phone.locator('article')).to_contain_text('#4')
   phone.get_by_role('combobox',name='데이터셋 선택').select_option('supply')
   phone.get_by_role('button',name='두 기업 비교').click()
   phone.get_by_role('button',name='2단계 이내').click()
@@ -108,6 +130,6 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   expect(phone.locator('.model-status')).to_contain_text('후보 쌍')
   expect(phone.locator('.model-predictions tbody tr').first).to_be_visible()
   assert phone.evaluate("() => [...document.querySelectorAll('body *')].every(e=>{const r=e.getBoundingClientRect();if(!r.width||(r.left>=-1&&r.right<=innerWidth+1))return true;for(let a=e.parentElement;a&&a!==document.body;a=a.parentElement){if(getComputedStyle(a).overflowX!=='visible'){const q=a.getBoundingClientRect();return q.left>=-1&&q.right<=innerWidth+1}}return false})")
-  assert len(posts)==int(args.ai) and not failures, (posts,failures)
-  print('sample link, expansion, session, PNG/CSV, independent mobile replay and comparison PASS')
+  assert len(posts)==1 and not failures, (posts,failures)
+  print('sample link, expansion, answered question, session, PNG/CSV, independent mobile replay with camera and offline recompute, and comparison PASS')
   browser.close()

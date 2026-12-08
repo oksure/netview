@@ -46,7 +46,14 @@ test('artifact covers each unordered pair exactly once with disjoint training/ev
     assert.ok(u >= 0 && u < v && v < 36);
     assert.ok([0, 1].includes(label));
   }
+  // Sizes alone would pass with a self-pair or a duplicate standing in for a missing pair.
+  const all = new Set();
+  for (let u = 0; u < 36; u += 1) for (let v = u + 1; v < 36; v += 1) all.add(key(id(u), id(v)));
+  assert.deepEqual(new Set([...training, ...evaluation]), all);
+  assert.equal(run.training_pairs.length, training.size);
+  assert.equal(run.evaluation_pairs.length, evaluation.size);
   for (const pair of run.evaluation_pairs) {
+    assert.notEqual(pair.source, pair.target);
     assert.ok(graph.nodes.some(node => node.id === pair.source));
     assert.ok(graph.nodes.some(node => node.id === pair.target));
     assert.ok([0, 1].includes(pair.evaluation_label));

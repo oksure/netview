@@ -34,6 +34,13 @@ test('CSP names only the analytics hosts, in every directive', () => {
   // Cloudflare's edge-injected beacon reports to this origin's /cdn-cgi/rum.
   assert.deepEqual(dir('connect-src'), ["'self'", 'https://umami.hwpark.net']);
   assert.deepEqual(dir('default-src'), ["'self'"]);
-  const external = csp.split(';').flatMap(d => d.trim().split(/\s+/).slice(1)).filter(v => /^(https?:|wss?:|\*)/.test(v) || v.includes('.'));
-  assert.deepEqual([...new Set(external)].sort(), ['https://static.cloudflareinsights.com', 'https://umami.hwpark.net']);
+  // Checked per directive: an analytics host must not leak into, say, img-src or frame-src.
+  const isExternal = v => /^(https?:|wss?:|\*)/.test(v) || v.includes('.');
+  const allowed = { 'script-src': ['https://static.cloudflareinsights.com', 'https://umami.hwpark.net'],
+    'connect-src': ['https://umami.hwpark.net'] };
+  const directives = csp.split(';').map(d => d.trim().split(/\s+/)).filter(([name]) => name);
+  assert.ok(directives.length >= 9);
+  for (const [name, ...values] of directives) {
+    assert.deepEqual(values.filter(isExternal), allowed[name] ?? [], name);
+  }
 });

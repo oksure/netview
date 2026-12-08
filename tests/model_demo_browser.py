@@ -77,10 +77,20 @@ def run(page, url, width):
   count = page.evaluate("fixture.run.evaluation_pairs.filter(p=>[p.source,p.target].includes('n01')).length")
   expect(page.locator('.model-predictions tbody tr')).to_have_count(count)
   page.get_by_role('combobox', name='평가 레이블 필터').select_option('1')
-  assert all('합성 양성' in text for text in page.locator('.model-eval').all_text_contents())
+  # all() passes on zero rows, so pin the row count to the fixture first.
+  positives = page.evaluate("fixture.run.evaluation_pairs.filter(p=>[p.source,p.target].includes('n01')&&p.evaluation_label===1).length")
+  assert positives > 0
+  expect(page.locator('.model-predictions tbody tr')).to_have_count(min(positives, 40))
+  labels = page.locator('.model-eval').all_text_contents()
+  assert len(labels) == min(positives, 40) and all('합성 양성' in text for text in labels), labels
   page.get_by_role('combobox', name='점수 정렬').select_option('score_1layer')
   page.get_by_role('combobox', name='예측 끝점').select_option('')
   page.get_by_role('combobox', name='평가 레이블 필터').select_option('all')
+  expect(page.locator('.model-predictions tbody tr')).to_have_count(40)
+  shown = [float(t) for t in page.locator('.model-predictions tbody tr td:nth-child(2) .model-score > span:last-child').all_text_contents()]
+  top = page.evaluate("Math.max(...fixture.run.evaluation_pairs.map(p=>p.score_1layer))")
+  assert len(shown) == 40 and shown == sorted(shown, reverse=True), shown
+  assert abs(shown[0] - top) <= abs(top) * 1e-3, (shown[0], top)
   first = page.locator('.model-pair button').first
   name = first.inner_text()
   first.click()

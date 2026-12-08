@@ -204,33 +204,40 @@ test('explicit unsupported qualifiers are rejected even if AI would drop the con
 test('one explicit year clause is deterministic while remaining intent stays enum-only and question-only', async t => {
   const { env, calls } = setup(t, '{"op":"incoming"}');
   const cases = [
-    ['이 논문을 인용한 논문 중 2020년 이후 것은?', 'peer', 'gte'],
-    ['2020년 이후에 이 논문을 인용한 논문', 'peer', 'gte'],
-    ['이 논문을 인용한 논문 2020년 이후만?', 'peer', 'gte'],
-    ['이 논문을 인용한 논문 2020년 초과', 'peer', 'gt'],
-    ['이 논문을 인용한 논문 2020년 이전', 'peer', 'lte'],
-    ['이 논문을 인용한 논문 2020년 이하', 'peer', 'lte'],
-    ['이 논문을 인용한 논문 2020년 미만', 'peer', 'lt'],
-    ['이 논문을 인용한 논문 2020년에', 'peer', 'eq'],
-    ['Incoming papers published after 2020', 'peer', 'gt'],
-    ['Incoming nodes on or after 2020', 'peer', 'gte'],
-    ['Neighbors since 2020', 'peer', 'gte'],
-    ['2020년 이후 이웃', 'peer', 'gte'],
-    ['Incoming papers before 2020', 'peer', 'lt'],
-    ['Incoming papers on or before 2020', 'peer', 'lte'],
-    ['Incoming papers in 2020', 'peer', 'eq'],
-    ['Incoming edges after 2020', 'edge', 'gt'],
-    ['이 노드로 들어오는 연결 2020년 이상', 'edge', 'gte'],
-    ['Incoming edges year >= 2020', 'edge', 'gte'],
-    ['Incoming edges year > 2020', 'edge', 'gt'],
-    ['Incoming edges year <= 2020', 'edge', 'lte'],
-    ['Incoming edges year < 2020', 'edge', 'lt'],
-    ['Incoming edges year = 2020', 'edge', 'eq'],
+    ['이 논문을 인용한 논문 중 2020년 이후 것은?', 'peer', 'gte', '이 논문을 인용한 논문   것은?'],
+    ['2020년 이후에 이 논문을 인용한 논문', 'peer', 'gte', '이 논문을 인용한 논문'],
+    ['이 논문을 인용한 논문 2020년 이후만?', 'peer', 'gte', '이 논문을 인용한 논문  ?'],
+    ['이 논문을 인용한 논문 2020년 초과', 'peer', 'gt', '이 논문을 인용한 논문'],
+    ['이 논문을 인용한 논문 2020년 이전', 'peer', 'lte', '이 논문을 인용한 논문'],
+    ['이 논문을 인용한 논문 2020년 이하', 'peer', 'lte', '이 논문을 인용한 논문'],
+    ['이 논문을 인용한 논문 2020년 미만', 'peer', 'lt', '이 논문을 인용한 논문'],
+    ['이 논문을 인용한 논문 2020년에', 'peer', 'eq', '이 논문을 인용한 논문'],
+    ['Incoming papers published after 2020', 'peer', 'gt', 'incoming papers published'],
+    ['Incoming nodes on or after 2020', 'peer', 'gte', 'incoming nodes'],
+    ['Neighbors since 2020', 'peer', 'gte', 'neighbors'],
+    ['2020년 이후 이웃', 'peer', 'gte', '이웃'],
+    ['Incoming papers before 2020', 'peer', 'lt', 'incoming papers'],
+    ['Incoming papers on or before 2020', 'peer', 'lte', 'incoming papers'],
+    ['Incoming papers in 2020', 'peer', 'eq', 'incoming papers'],
+    ['Incoming edges after 2020', 'edge', 'gt', 'incoming edges'],
+    ['이 노드로 들어오는 연결 2020년 이상', 'edge', 'gte', '이 노드로 들어오는 연결'],
+    ['Incoming edges year >= 2020', 'edge', 'gte', 'incoming edges'],
+    ['Incoming edges year > 2020', 'edge', 'gt', 'incoming edges'],
+    ['Incoming edges year <= 2020', 'edge', 'lte', 'incoming edges'],
+    ['Incoming edges year < 2020', 'edge', 'lt', 'incoming edges'],
+    ['Incoming edges year = 2020', 'edge', 'eq', 'incoming edges'],
+    ['이 논문을 인용한 논문 중 2020년 이후의 것은?', 'peer', 'gte', '이 논문을 인용한 논문   것은?'],
+    ['2020년 이후의 논문', 'peer', 'gte', '논문'],
+    ['2020년 이후의 이웃', 'peer', 'gte', '이웃'],
+    ['이 논문을 인용한 2020년 이전의 논문', 'peer', 'lte', '이 논문을 인용한   논문'],
+    ['For this paper, show incoming papers published after 2020', 'peer', 'gt', 'for this paper, show incoming papers published'],
   ];
-  for (const [question, target, operator] of cases) {
+  for (const [question, target, operator, remaining] of cases) {
     const response = await worker.fetch(request({ question }), env);
     await expectJson(response, 200, { op: 'incoming', yearFilter: { target, operator, year: 2020 } });
     const input = calls.at(-1).input;
+    // The model still classifies the rest of the question; only the year clause is removed.
+    assert.equal(input.messages[1].content, remaining, question);
     assert.doesNotMatch(input.messages[1].content, /2020/);
     assert.deepEqual(Object.keys(input.response_format.json_schema.schema.properties), ['op']);
     assert.equal(Object.hasOwn(input, 'tools'), false);
@@ -255,6 +262,11 @@ test('ambiguous, compound, invalid, negated or extra year conditions fail before
     '2020년 이후가 아닌 이웃', '2020년 이후 2022년까지 이웃',
     '2020년 이후 3단계 이웃', '2020년 이후 이웃 중 기업만',
     'Show only red neighbors after 2020', 'Neighbors after 2020 with weight > 3',
+    // The year describes the selected paper itself, not a peer.
+    'Neighbors of this paper published after 2020',
+    'List the neighbors of this paper if it was published after 2020',
+    'Show incoming papers for the selected node published before 2020',
+    '이 논문이 2020년 이후에 나왔다면 이웃을 보여줘',
   ]) await expectJson(await worker.fetch(request({ question }), env), 200, { op: 'unsupported' });
   assert.equal(calls.length, 0);
   assert.equal(statements.length, 0);
