@@ -261,3 +261,12 @@ test('peer year refs name the row source the same way attribute refs do',()=>{
   const g={directed:false,nodes:[{id:'a',label:'a',attrs:{}},{id:'b',label:'b',attrs:{year:2020},row:4,rowSource:'edges'}],edges:[{source:'a',target:'b',relation:'r',row:2}]}
   assert.deepEqual(inquire(indexGraph(g),'a','neighbors',{target:'peer',operator:'gte',year:2000}).refs,['엣지 #2','엣지 CSV #4'])
 })
+
+test('example answers call record numbers converted, and a blank relation never reads as a literal one',()=>{
+  const n=[{id:'a',label:'a',type:'t',row:3},{id:'b',label:'b',type:'t',row:4}]
+  const g=indexGraph({directed:false,nodes:n,edges:[{source:'a',target:'b',row:2,relation:''},{source:'a',target:'b',row:3,relation:'유형 미지정'}]})
+  assert.deepEqual(inquire(g,'a','attributes').refs,['노드 CSV #3'])
+  assert.deepEqual(inquire(g,'a','attributes',undefined,true).refs,['노드 변환 레코드 #3'])
+  const body=inquire(g,'a','relations').body
+  assert.match(body,/\(관계 없음\) 1건/);assert.match(body,/유형 미지정 1건/)
+})

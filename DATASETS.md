@@ -25,7 +25,7 @@ the original publications.
 
 All classic graphs are simple and undirected. Orbit remains the existing
 directed example from [`src/sample.js`](./src/sample.js), imported unchanged.
-Its catalog URL is a repository-relative source path, not an external dataset.
+Its catalog link points to `dataset-notices.txt`, the copy of this file shipped with the app.
 
 ### Les Miserables
 

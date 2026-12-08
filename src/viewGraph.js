@@ -33,6 +33,8 @@ export function projectGraph(g,idx,types,focus,expanded=[],relation=''){
     for(const e of inside)if(rank(e)<2){const k=e.source<e.target?e.source+'\u0000'+e.target:e.target+'\u0000'+e.source;if(!pairs.has(k)){pairs.add(k);firsts.add(e)}}
     const tier=e=>firsts.has(e)?rank(e):3+rank(e)
     edges=inside.length<=400?inside:[0,1,3,4,5].flatMap(t=>inside.filter(e=>tier(e)===t)).slice(0,400)
+    // A neighbour whose only spoke fell past the cap would float unlinked, so it leaves the view too.
+    if(edges.length<inside.length){const linked=new Set(roots);for(const e of edges){linked.add(e.source);linked.add(e.target)};nodes=nodes.filter(n=>linked.has(n.id))}
   }
   const scale=weightScale(g)
   return {

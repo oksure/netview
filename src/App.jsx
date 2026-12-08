@@ -117,13 +117,13 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
      const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q.trim()}),signal:AbortSignal.timeout(35000)})
      if(r.status===401){void cloud?.refresh?.().catch(()=>{});throw Error('AI 질문은 로그인한 뒤 쓸 수 있습니다. 그래프 탐색과 표는 로그인 없이 쓸 수 있습니다.')}
      if(!r.ok)throw Error(r.status===429?'오늘 쓸 수 있는 AI 질문을 모두 썼습니다. 그래프 탐색은 계속할 수 있습니다.':'AI에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.')
-     const {op,yearFilter}=await r.json();const result=inquire(idx,id,op,yearFilter)
+     const {op,yearFilter}=await r.json();const result=inquire(idx,id,op,yearFilter,!!entry)
      setAnswers(prev=>new Map(prev).set(id,{...result,q,plan:yearFilter?{op,yearFilter}:{op}}));if(active.current===id)setQuestion(cur=>cur===q?'':cur)
    } catch(e){if(active.current===id)setWarning(e.message)}finally{lock.current=false;setBusy(false)}
  }
  const answer=answers.get(id)
  function recompute(){if(!answer?.plan)return;const {op,yearFilter}=answer.plan
-   const result=inquire(idx,id,op,yearFilter);setAnswers(prev=>new Map(prev).set(id,{...answer,...result}));setWarning('같은 데이터와 조건으로 다시 계산했습니다.')}
+   const result=inquire(idx,id,op,yearFilter,!!entry);setAnswers(prev=>new Map(prev).set(id,{...answer,...result}));setWarning('같은 데이터와 조건으로 다시 계산했습니다.')}
 
  // A file dropped anywhere outside a drop zone must not make the browser leave the in-memory workspace.
  useEffect(()=>{
@@ -254,7 +254,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
    <Tooltip content="화면 맞춤 (F)" side="top" align="end"><Button data-overlay variant="outline" size="icon" className="fit absolute bottom-3 right-3 z-[3] rounded-full bg-background/90 shadow-sm backdrop-blur-md" aria-label="화면 맞춤" onClick={()=>setFit(v=>v+1)}><LocateFixed aria-hidden="true"/></Button></Tooltip>
   </div>
   {tab==='table'&&<div className="tablewrap min-h-0 flex-1 overflow-auto p-4"><div className="overflow-hidden rounded-xl border bg-background shadow-xs"><table className="dataTable w-full border-collapse text-[13px]"><thead><tr className="border-b">{[entry?'변환 행':'CSV 행','출발','관계','도착'].map((h,i)=><th key={h} scope="col" className="sticky top-0 z-[1] h-10 whitespace-nowrap bg-muted/60 px-3 text-left text-xs font-medium text-muted-foreground backdrop-blur">{h}{i===0&&<sup>1</sup>}</th>)}{weighted&&<th scope="col" className="sticky top-0 z-[1] h-10 bg-muted/60 px-3 text-right text-xs font-medium text-muted-foreground backdrop-blur">가중치</th>}</tr></thead><tbody>{visibleRows.slice(0,rowLimit).map((e,i)=><tr key={i} className="border-b transition-colors last:border-0 hover:bg-muted/50"><td className="px-3 py-2.5 font-mono text-xs text-muted-foreground">#{e.row}</td><td className="px-3 py-2.5 break-all"><button type="button" className={tableLink} onClick={()=>go(e.source)}>{idx.nodes.get(e.source).label}</button></td><td className="px-3 py-2.5">{e.relation||<span className="text-muted-foreground">미지정</span>}</td><td className="px-3 py-2.5 break-all"><button type="button" className={tableLink} onClick={()=>go(e.target)}>{idx.nodes.get(e.target).label}</button></td>{weighted&&<td className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">{e.weight??'–'}</td>}</tr>)}</tbody></table>{!visibleRows.length&&<p className="px-3 py-4 text-xs text-muted-foreground">연결된 엣지가 없습니다.</p>}</div>{visibleRows.length>rowLimit&&<Button variant="outline" size="sm" className="mt-3" onClick={()=>moreRows(v=>v+40)}>40행 더 보기</Button>}<p className="mt-2.5 text-xs text-muted-foreground"><sup>1</sup> {entry?'예제를 CSV로 바꿨다고 가정한 변환 레코드 번호입니다. 원출처의 행이나 줄 번호가 아닙니다.':'헤더를 포함한 CSV 레코드 번호입니다.'}</p></div>}
-  {tab==='compare'&&entry?.key==='supply'&&<Compare g={g} state={comparison} onChange={setComparison} onSelect={k=>{go(k);selectTab('map')}}/>}
+  {tab==='compare'&&entry?.key==='supply'&&<Compare g={g} converted state={comparison} onChange={setComparison} onSelect={k=>{go(k);selectTab('map')}}/>}
   {tab==='model'&&entry?.key==='model'&&<ModelDemo g={g} onSelect={k=>{go(k);selectTab('map')}}/>}
  </section>
  <aside className="inspector flex min-h-0 min-w-0 flex-col gap-3 overflow-auto bg-sidebar px-3 pb-3 pt-1" aria-label="선택한 노드">

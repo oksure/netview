@@ -41,22 +41,22 @@ export const catalog = [
   },
   {
     key: 'orbit', graph: orbit,
-    source: 'Built-in fictional Orbit Sessions example', url: './dataset-notices.txt',
+    source: 'Built-in fictional Orbit Sessions example', url: '/dataset-notices.txt',
   },
   {
     key: 'supply', graph: supply,
     source: 'Synthetic teaching fixture; fictional firms and supply links, not research observations',
-    url: './dataset-notices.txt',
+    url: '/dataset-notices.txt',
   },
   {
     key: 'citations', graph: citations,
     source: 'Synthetic teaching fixture; fictional papers and citations, not bibliographic records',
-    url: './dataset-notices.txt',
+    url: '/dataset-notices.txt',
   },
   {
     key: 'model', graph: model,
     source: 'Synthetic CPU-trained GCN example; training edges only, held-out evaluation separate; not a grant result',
-    url: './dataset-notices.txt',
+    url: '/dataset-notices.txt',
   },
 ];
 

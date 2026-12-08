@@ -170,7 +170,7 @@ test('Davis retains 18 women, 14 events and only unweighted cross-partition atte
 test('Orbit is the unchanged existing fictional sample, not a converted classic graph', () => {
   assert.equal(byKey('orbit'), orbit);
   assert.equal(orbit.name, 'Orbit Sessions');
-  assert.equal(catalog.find(entry => entry.key === 'orbit').url, './dataset-notices.txt');
+  assert.equal(catalog.find(entry => entry.key === 'orbit').url, '/dataset-notices.txt');
   assert.match(catalog.find(entry => entry.key === 'orbit').source, /fictional/);
 });
 
@@ -178,7 +178,7 @@ test('synthetic examples disclose provenance on every node, link and catalog ent
   for (const key of synthetic) {
     const entry = catalog.find(entry => entry.key === key);
     assert.match(entry.source, /^Synthetic teaching fixture;/);
-    assert.equal(entry.url, './dataset-notices.txt');
+    assert.equal(entry.url, '/dataset-notices.txt');
     assert.ok(entry.graph.nodes.every(node => node.attrs.synthetic === true));
     const records = new Set();
     for (const edge of entry.graph.edges) {

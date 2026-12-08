@@ -21,7 +21,7 @@ function Evidence({ paths, side, center, nodes, isDirected, onSelect }) {
   </div>;
 }
 
-function Comparison({ g, onSelect, state, onChange }) {
+function Comparison({ g, onSelect, state, onChange, converted }) {
   const current = comparisonState(g, state), { a, b, direction, hops } = current;
   const update = change => onChange({ ...current, ...change });
   const setA = value => update({ a: value }), setB = value => update({ b: value });
@@ -69,14 +69,14 @@ function Comparison({ g, onSelect, state, onChange }) {
       </li>)}</ul>
       {!result.groups[key].length && <p className="compare-empty">해당 노드 없음</p>}
     </section>)}</div>
-    <p className="compare-footnote">분류는 현재 데이터와 선택한 경로 범위에 한정됩니다. ‘A만’, ‘B만’은 실제 공급망의 독점 관계나 위험도를 뜻하지 않습니다. 엣지 번호는 헤더를 포함한 레코드 번호입니다.</p>
+    <p className="compare-footnote">분류는 현재 데이터와 선택한 경로 범위에 한정됩니다. ‘A만’, ‘B만’은 실제 공급망의 독점 관계나 위험도를 뜻하지 않습니다. {converted ? '엣지 번호는 예제를 CSV로 바꿨다고 가정한 변환 레코드 번호입니다.' : '엣지 번호는 헤더를 포함한 레코드 번호입니다.'}</p>
   </section>;
 }
 
 // The parent may own the choices (state/onChange) so they survive leaving the tab; otherwise
 // they live here. Choices that no longer fit the graph fall back to the defaults.
-export default function Compare({ g, onSelect, state, onChange }) {
+export default function Compare({ g, onSelect, state, onChange, converted = false }) {
   const [local, setLocal] = useState(null);
   if (g.nodes.length < 2) return <section className="compare-view"><p role="status">비교할 노드가 두 개 이상 필요합니다.</p></section>;
-  return <Comparison g={g} onSelect={onSelect} state={onChange ? state : local} onChange={onChange ?? setLocal} />;
+  return <Comparison converted={converted} g={g} onSelect={onSelect} state={onChange ? state : local} onChange={onChange ?? setLocal} />;
 }

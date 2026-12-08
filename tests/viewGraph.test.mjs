@@ -57,3 +57,15 @@ test('over the cap, parallel edges to one neighbour cannot hide another neighbou
   assert.equal(view.links.length,400)
   assert.ok(view.links.some(e=>e.target==='c'),'a-c survives')
 })
+
+test('a neighbour whose only spoke is cut by the cap leaves the view instead of floating',()=>{
+  const roots=Array.from({length:6},(_,i)=>'r'+i),edges=[],ids=[...roots]
+  for(const r of roots)for(let i=0;i<80;i++){ids.push(`${r}_${i}`);edges.push({source:r,target:`${r}_${i}`})}
+  for(const r of roots.slice(1))edges.push({source:'r0',target:r})
+  const g={nodes:ids.map(id=>({id,label:id,type:'t'})),edges},idx=indexGraph(g)
+  const v=projectGraph(g,idx,new Map(),'r0',roots.slice(1))
+  assert.ok(v.links.length<=400)
+  const linked=new Set(v.links.flatMap(l=>[l.source,l.target]))
+  assert.ok(v.nodes.every(n=>linked.has(n.id)))
+  assert.ok(v.nodes.length>300)
+})

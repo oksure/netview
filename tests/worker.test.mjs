@@ -190,10 +190,12 @@ test('"only" naming just the asked direction still reaches the planner; "only" w
   const ok = await worker.fetch(request({ question: 'Show only incoming connections to the selected node' }), env);
   await expectJson(ok, 200, { op: 'incoming' });
   assert.equal(calls.length, 1);
+  await expectJson(await worker.fetch(request({ question: 'Show only incoming connections to this node' }), env), 200, { op: 'incoming' });
+  assert.equal(calls.length, 2);
   for (const question of ['Show only red incoming connections', 'Show only incoming connections from Bob']) {
     await expectJson(await worker.fetch(request({ question }), env), 200, { op: 'unsupported' });
   }
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 });
 
 test('explicit unsupported qualifiers are rejected even if AI would drop the condition', async t => {
