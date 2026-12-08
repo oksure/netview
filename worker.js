@@ -83,11 +83,14 @@ function questionPlan(question) {
   if (!found) return null;
   const { operator, match } = found;
   const before = normalized.slice(0, match.index);
-  // English year clauses modify the noun before them, so a clause right after the selected node
-  // ("neighbors of this paper published after 2020") filters that node, not its peers. A Korean
-  // clause whose subject is the selected node ("이 논문이 2020년 이후") does the same.
-  const nearest = before.replace(SELECTED_NODE, ' \u0000 ').match(/.*(\u0000|\b(?:nodes?|papers?|articles?|neighbou?rs?|edges?|links?|connections?)\b)/su);
-  if (/[a-z]/u.test(match[0]) ? nearest?.[1] === '\u0000' || /\b(?:it|its|it's|itself)\b/u.test(normalized)
+  // An English clause that describes the selected node itself ("neighbors of this paper published
+  // after 2020", "... if it was published after 2020") filters that node, not its peers. A bare
+  // clause after the node ("papers citing this paper after 2020") still reads as the citing papers'
+  // year. A Korean clause whose subject is the selected node ("이 논문이 2020년 이후") filters the node.
+  const nearest = before.replace(SELECTED_NODE, ' \u0000 ').match(/.*(\u0000|\b(?:nodes?|papers?|articles?|neighbou?rs?|edges?|links?|connections?)\b)(.*)$/su);
+  const describesNode = nearest?.[1] === '\u0000'
+    && /^\s*,?\s*(?:(?:that|which)\s+(?:was|is|were|got)\s+|(?:if|when)\s+it\s+(?:was|is)\s+)?(?:published|written|released|appeared|issued|came out)\s*$/u.test(nearest[2]);
+  if (/[a-z]/u.test(match[0]) ? describesNode || /\b(?:it|its|it's|itself)\b/u.test(normalized)
     : /(?:이|현재|선택한|선택된)\s*(?:노드|논문)\s*(?:이|가|은|는)\s*$/u.test(before)) return null;
   let remaining = normalized.slice(0, match.index) + ' ' + normalized.slice(match.index + match[0].length);
   // A second date, range, negation, or qualification cannot be silently erased.

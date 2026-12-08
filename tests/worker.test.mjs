@@ -231,6 +231,8 @@ test('one explicit year clause is deterministic while remaining intent stays enu
     ['2020년 이후의 이웃', 'peer', 'gte', '이웃'],
     ['이 논문을 인용한 2020년 이전의 논문', 'peer', 'lte', '이 논문을 인용한   논문'],
     ['For this paper, show incoming papers published after 2020', 'peer', 'gt', 'for this paper, show incoming papers published'],
+    // A bare clause after the node phrase still dates the citing papers.
+    ['Papers citing this paper after 2020', 'peer', 'gt', 'papers citing this paper'],
   ];
   for (const [question, target, operator, remaining] of cases) {
     const response = await worker.fetch(request({ question }), env);
