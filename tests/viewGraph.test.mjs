@@ -51,3 +51,9 @@ test('a self-loop neither lists the root as its own peer nor uses a peer slot',(
   const g={nodes:['a',...peers].map(id=>({id,label:id,type:'t'})),edges:[{source:'a',target:'a'},...peers.map(p=>({source:'a',target:p}))]}
   assert.equal(projectGraph(g,indexGraph(g),new Map(),'a').nodes.length,81)
 })
+test('over the cap, parallel edges to one neighbour cannot hide another neighbour of the focus',()=>{
+  const g={nodes:['a','b','c'].map(id=>({id,label:id,type:'t'})),edges:[...Array.from({length:400},()=>({source:'a',target:'b'})),{source:'a',target:'c'}]}
+  const view=projectGraph(g,indexGraph(g),new Map(),'a')
+  assert.equal(view.links.length,400)
+  assert.ok(view.links.some(e=>e.target==='c'),'a-c survives')
+})

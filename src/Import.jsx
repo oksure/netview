@@ -49,7 +49,9 @@ export default function Import({ onClose, onLoad }) {
 
   useEffect(() => {
     const previous = document.activeElement;
-    dialog.current?.querySelector('input')?.focus();
+    const modal = dialog.current;
+    if (modal && !modal.open) modal.showModal();
+    modal?.querySelector('input')?.focus();
     return () => {
       versions.current.nodes += 1;
       versions.current.edges += 1;
@@ -118,7 +120,7 @@ export default function Import({ onClose, onLoad }) {
     || errors.nodes.length > 0 || errors.edges.length > 0;
 
   return (
-    <dialog ref={dialog} open className="importDialog" aria-modal="true" aria-labelledby={`${prefix}-title`}
+    <dialog ref={dialog} className="importDialog" aria-modal="true" aria-labelledby={`${prefix}-title`}
       onKeyDown={handleKeyDown}
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => { event.preventDefault(); setDragging(''); }}

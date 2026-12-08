@@ -185,6 +185,17 @@ test('KO/EN paraphrases and both frontend samples reach the AI planner, returnin
   }
 });
 
+test('"only" naming just the asked direction still reaches the planner; "only" with a filter does not', async t => {
+  const { env, calls } = setup(t, '{"op":"incoming"}');
+  const ok = await worker.fetch(request({ question: 'Show only incoming connections to the selected node' }), env);
+  await expectJson(ok, 200, { op: 'incoming' });
+  assert.equal(calls.length, 1);
+  for (const question of ['Show only red incoming connections', 'Show only incoming connections from Bob']) {
+    await expectJson(await worker.fetch(request({ question }), env), 200, { op: 'unsupported' });
+  }
+  assert.equal(calls.length, 1);
+});
+
 test('explicit unsupported qualifiers are rejected even if AI would drop the condition', async t => {
   const { env, calls, statements } = setup(t);
   for (const question of [
@@ -428,6 +439,7 @@ test('streamed body limit counts actual UTF-8 bytes, including without or with a
 });
 
 test('one atomic SQL reservation caps simultaneous requests globally at exactly 1000', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-06T12:00:00Z') });
   const { env, calls, statements, db } = setup(t);
   const responses = await Promise.all(Array.from({ length: 1024 }, (_, index) => {
     const headers = { 'X-Forwarded-For': `192.0.2.${index}`, Cookie: `session=${index}` };

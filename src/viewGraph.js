@@ -25,10 +25,14 @@ export function projectGraph(g,idx,types,focus,expanded=[],relation=''){
     nodes=[...ids].map(id=>idx.nodes.get(id))
     // Include ties among neighbors, not just spokes incident to the focus.
     const inside=edges.filter(e=>ids.has(e.source)&&ids.has(e.target))
-    // Over the cap, spokes go first (the focus's, then every expanded root's), so no shown
-    // neighbour loses the edge that brought it in.
+    // Over the cap, one spoke per (root, neighbour) pair goes first (the focus's, then every
+    // expanded root's), so a neighbour behind hundreds of parallel edges cannot starve the others.
+    // Then the remaining spokes, then the ties among neighbours.
     const rootSet=new Set(roots),rank=e=>e.source===focus||e.target===focus?0:rootSet.has(e.source)||rootSet.has(e.target)?1:2
-    edges=inside.length<=400?inside:[0,1,2].flatMap(r=>inside.filter(e=>rank(e)===r)).slice(0,400)
+    const firsts=new Set(),pairs=new Set()
+    for(const e of inside)if(rank(e)<2){const k=e.source<e.target?e.source+'\u0000'+e.target:e.target+'\u0000'+e.source;if(!pairs.has(k)){pairs.add(k);firsts.add(e)}}
+    const tier=e=>firsts.has(e)?rank(e):3+rank(e)
+    edges=inside.length<=400?inside:[0,1,3,4,5].flatMap(t=>inside.filter(e=>tier(e)===t)).slice(0,400)
   }
   const scale=weightScale(g)
   return {

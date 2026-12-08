@@ -182,8 +182,12 @@ async function readQuestion(request) {
   }
 }
 
+// "only" restricts nothing when it just names the direction the question already asks for.
+const ONLY_DIRECTION = /^(?:(?:show|list|give|get)(?: me)? )?only (?:the )?(?:incoming|outgoing) (?:connections?|links?|edges?|neighbou?rs?)(?: (?:to|of|for|from) (?:the |this )?(?:selected|current) (?:node|item|paper))?\s*[?.!]?$/u;
+
 function hasUnsupportedQualifier(question) {
-  const normalized = question.normalize('NFC').toLowerCase().replace(/\s+/gu, ' ');
+  let normalized = question.normalize('NFC').toLowerCase().replace(/\s+/gu, ' ').trim();
+  if (ONLY_DIRECTION.test(normalized)) normalized = normalized.replace('only ', '');
   return UNSUPPORTED_QUALIFIERS.some(pattern => pattern.test(normalized));
 }
 

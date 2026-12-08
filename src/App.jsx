@@ -118,7 +118,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
      if(r.status===401){void cloud?.refresh?.().catch(()=>{});throw Error('AI 질문은 로그인한 뒤 쓸 수 있습니다. 그래프 탐색과 표는 로그인 없이 쓸 수 있습니다.')}
      if(!r.ok)throw Error(r.status===429?'오늘 쓸 수 있는 AI 질문을 모두 썼습니다. 그래프 탐색은 계속할 수 있습니다.':'AI에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.')
      const {op,yearFilter}=await r.json();const result=inquire(idx,id,op,yearFilter)
-     setAnswers(prev=>new Map(prev).set(id,{...result,q,plan:yearFilter?{op,yearFilter}:{op}}));if(active.current===id)setQuestion('')
+     setAnswers(prev=>new Map(prev).set(id,{...result,q,plan:yearFilter?{op,yearFilter}:{op}}));if(active.current===id)setQuestion(cur=>cur===q?'':cur)
    } catch(e){if(active.current===id)setWarning(e.message)}finally{lock.current=false;setBusy(false)}
  }
  const answer=answers.get(id)

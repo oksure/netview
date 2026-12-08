@@ -1,5 +1,5 @@
 """Run against a local build or a deployed dev Worker; paid inference is opt-in."""
-import argparse, sys
+import argparse, os, sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 import re
@@ -22,7 +22,7 @@ def require_signed_in(page):
 
 
 with sync_playwright() as p:
-  browser = p.chromium.launch(executable_path="/usr/bin/microsoft-edge", headless=True)
+  browser = p.chromium.launch(headless=True, **({"executable_path": os.environ["BROWSER_PATH"]} if os.environ.get("BROWSER_PATH") else {}))
   for mobile in (False, True):
     signed = args.ai and not mobile
     context = browser.new_context(viewport={"width": 390 if mobile else 1440, "height": 850}, storage_state=str(args.state) if signed else None)
