@@ -18,12 +18,14 @@ export function projectGraph(g,idx,types,focus,expanded=[],relation=''){
   let nodes=g.nodes,edges=relation?g.edges.filter(accepts):g.edges
   if(focus!==null){
     const roots=[focus,...expanded.filter(k=>k!==focus&&idx.nodes.has(k)).slice(0,20)]
-    const ids=new Set(roots)
+    const ids=new Set(roots),skipped=new Set()
     for(const root of roots){
       const peers=new Set(idx.adjacent.get(root).filter(accepts).map(e=>other(e,root)).filter(k=>k!==root))
-      for(const k of [...peers].slice(0,80))if(ids.size<500)ids.add(k)
+      let seen=0
+      for(const k of peers){if(seen++<80&&ids.size<500)ids.add(k);else skipped.add(k)}
     }
     nodes=[...ids].map(id=>idx.nodes.get(id))
+    omitted=[...skipped].filter(k=>!ids.has(k)).length
     // Include ties among neighbors, not just spokes incident to the focus.
     const inside=edges.filter(e=>ids.has(e.source)&&ids.has(e.target))
     // Over the cap, one spoke per (root, neighbour) pair goes first (the focus's, then every
@@ -35,7 +37,7 @@ export function projectGraph(g,idx,types,focus,expanded=[],relation=''){
     const tier=e=>firsts.has(e)?rank(e):3+rank(e)
     edges=inside.length<=400?inside:[0,1,3,4,5].flatMap(t=>inside.filter(e=>tier(e)===t)).slice(0,400)
     // A neighbour whose only spoke fell past the cap would float unlinked, so it leaves the view too.
-    if(edges.length<inside.length){const linked=new Set(roots);for(const e of edges){linked.add(e.source);linked.add(e.target)};const before=nodes.length;nodes=nodes.filter(n=>linked.has(n.id));omitted=before-nodes.length}
+    if(edges.length<inside.length){const linked=new Set(roots);for(const e of edges){linked.add(e.source);linked.add(e.target)};const before=nodes.length;nodes=nodes.filter(n=>linked.has(n.id));omitted+=before-nodes.length}
   }
   const scale=weightScale(g)
   return {

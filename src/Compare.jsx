@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeftRight, ArrowRight, MoveHorizontal } from 'lucide-react';
 import { compareNeighborhoods, comparisonState, edgeDirected, hasDirectedEdge } from './compare.js';
+import { BLANK_RELATION } from './inquiry.js';
 import './compare.css';
 
 function Evidence({ paths, side, center, nodes, isDirected, onSelect }) {
@@ -14,7 +15,7 @@ function Evidence({ paths, side, center, nodes, isDirected, onSelect }) {
       </React.Fragment>)}</div>
       <ul className="compare-records">{path.edges.map((edge, step) => <li key={step}>
         <span className="compare-row">엣지 #{edge.row ?? '?'}</span>{' '}
-        <span>{nodes.get(edge.source).label} {isDirected(edge) ? '→' : '↔'} {nodes.get(edge.target).label} ({edge.relation || '연결'})</span>
+        <span>{nodes.get(edge.source).label} {isDirected(edge) ? '→' : '↔'} {nodes.get(edge.target).label} ({edge.relation || BLANK_RELATION})</span>
         {edge.attrs?.source && <small>{edge.attrs.source}{edge.attrs.source_record ? ` / ${edge.attrs.source_record}` : ''}</small>}
       </li>)}</ul>
     </li>)}</ol>

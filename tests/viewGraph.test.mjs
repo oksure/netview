@@ -71,3 +71,10 @@ test('a neighbour whose only spoke is cut by the cap leaves the view instead of 
   assert.equal(v.omitted,ids.length-v.nodes.length)
   assert.ok(v.omitted>0)
 })
+
+test('neighbours cut by the 80-per-root slice count as omitted',()=>{
+  const ids=['r',...Array.from({length:100},(_,i)=>'p'+i)]
+  const g={nodes:ids.map(id=>({id,label:id,type:'t'})),edges:ids.slice(1).map(p=>({source:'r',target:p}))}
+  const v=projectGraph(g,indexGraph(g),new Map(),'r')
+  assert.equal(v.nodes.length,81);assert.equal(v.omitted,20)
+})

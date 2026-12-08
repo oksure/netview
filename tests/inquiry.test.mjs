@@ -268,5 +268,5 @@ test('example answers call record numbers converted, and a blank relation never 
   assert.deepEqual(inquire(g,'a','attributes').refs,['노드 CSV #3'])
   assert.deepEqual(inquire(g,'a','attributes',undefined,true).refs,['노드 변환 레코드 #3'])
   const body=inquire(g,'a','relations').body
-  assert.ok(body.includes(BLANK_RELATION+' 1건'));assert.match(body,/유형 미지정 1건/)
+  assert.notEqual(BLANK_RELATION,'유형 미지정');assert.ok(body.includes(BLANK_RELATION+' 1건'));assert.match(body,/유형 미지정 1건/)
 })
