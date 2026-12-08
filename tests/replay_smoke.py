@@ -109,7 +109,9 @@ with sync_playwright() as pw, TemporaryDirectory() as tmp:
   expect(phone.get_by_role('checkbox',name='AI 허용')).not_to_be_checked()
   expect(phone.get_by_role('button',name='이웃 펼치기: A graph methods survey')).to_have_attribute('aria-pressed','true')
   # The saved camera comes back as it was on the desktop, not a fresh fit to the phone screen.
-  phone.wait_for_function("() => window.__netviewGraph?.camera() && !window.__netviewGraph.animating()", timeout=10000)
+  # Wait for the saved camera itself, not just for an idle probe that may predate the restore.
+  phone.wait_for_function("""(c) => { const g=window.__netviewGraph; const r=g?.camera();
+    return r && !g.animating() && Math.abs(r.k-c.k)<1e-6*c.k && Math.abs(r.x-c.x)<0.5 && Math.abs(r.y-c.y)<0.5; }""", arg=camera, timeout=10000)
   restored=phone.evaluate("() => window.__netviewGraph.camera()")
   assert abs(restored['k']-camera['k'])<1e-6*camera['k'] and abs(restored['x']-camera['x'])<0.5 and abs(restored['y']-camera['y'])<0.5, (restored,camera)
   # The saved question and answer come back without any request, and recompute stays offline.

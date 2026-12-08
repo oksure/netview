@@ -233,6 +233,9 @@ test('one explicit year clause is deterministic while remaining intent stays enu
     ['For this paper, show incoming papers published after 2020', 'peer', 'gt', 'for this paper, show incoming papers published'],
     // A bare clause after the node phrase still dates the citing papers.
     ['Papers citing this paper after 2020', 'peer', 'gt', 'papers citing this paper'],
+    ['Which papers cite it after 2020', 'peer', 'gt', 'which papers cite it'],
+    ['Show its neighbors after 2020', 'peer', 'gt', 'show its neighbors'],
+    ['Edges of this node after 2020', 'edge', 'gt', 'edges of this node'],
   ];
   for (const [question, target, operator, remaining] of cases) {
     const response = await worker.fetch(request({ question }), env);
@@ -269,6 +272,15 @@ test('ambiguous, compound, invalid, negated or extra year conditions fail before
     'List the neighbors of this paper if it was published after 2020',
     'Show incoming papers for the selected node published before 2020',
     '이 논문이 2020년 이후에 나왔다면 이웃을 보여줘',
+    'Show neighbors if this paper was published after 2020',
+    'Neighbors when the selected node was published before 2020',
+    'Neighbors of this paper that appeared after 2020',
+    'Neighbors of this paper that came out in 2020',
+    'Neighbors of this node created after 2020',
+    'Show neighbors if it was published after 2020',
+    'Neighbors of the paper published after 2020',
+    '이 논문이 만약 2020년 이후에 나왔다면 이웃을 보여줘',
+    '2020년 이후의 이 논문을 인용한 논문',
   ]) await expectJson(await worker.fetch(request({ question }), env), 200, { op: 'unsupported' });
   assert.equal(calls.length, 0);
   assert.equal(statements.length, 0);
@@ -503,7 +515,16 @@ test('upstream failures and malformed responses keep reservations and never expo
     transport.respond = () => new Response(body);
     await expectJson(await worker.fetch(request(), env), 502, { error: 'invalid_ai_response' });
   }
-  const attempts = failures.length + invalid.length + 4;
+  // Headers arrived but the body stream broke or timed out: an upstream failure, not a bad answer.
+  for (const [name, status] of [['TimeoutError', 'timeout'], ['TypeError', 'body']]) {
+    transport.respond = () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"id":')); controller.error(Object.assign(new Error('cut'), { name })); },
+    }), { headers: { 'Content-Type': 'application/json' } });
+    const response = await worker.fetch(request(), env);
+    await expectJson(response, 503, { error: 'ai_unavailable' });
+    assert.equal(response.headers.get('X-Netview-Upstream-Status'), status);
+  }
+  const attempts = failures.length + invalid.length + 6;
   assert.equal(calls.length, attempts, 'one fetch per attempt, without retries or fallback');
   assert.equal(db.prepare('SELECT reserved FROM ai_daily_usage').get().reserved, attempts);
   assert.deepEqual(db.prepare('PRAGMA table_info(ai_daily_usage)').all().map(row => row.name), ['day', 'reserved']);

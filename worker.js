@@ -62,6 +62,13 @@ No graph data is available. Never return code, SQL, prose, parameters, or additi
 
 const SELECTED_NODE = /\b(?:this|the (?:current|selected)|current|selected)\s+(?:node|paper|article)\b|(?:이|현재|선택한|선택된)\s*(?:노드|논문)/gu;
 
+// English references to the selected node besides SELECTED_NODE: a lone pronoun and a singular
+// definite noun ("the paper", "that paper", "this work").
+const ENGLISH_NODE_REF = /\b(?:it|itself)\b|\b(?:the|that)\s+(?:node|paper|article)\b(?!s)|\bthis\s+work\b/gu;
+// Words between the node and the year clause that tie the year to the node.
+const NODE_PARTICIPLE = /^\s*,?\s*(?:(?:that|which)\s+)?(?:(?:if|when)\s+(?:\u0000\s+)?)?(?:(?:was|is|were|got|has been)\s+)?(?:(?:first|originally|only)\s+)?(?:published|written|released|appeared|issued|came out|created|dated|authored|submitted|posted)\s*$/u;
+const SELECTED_SUBJECT = /(?:이|현재|선택한|선택된|본)\s*(?:노드|논문)\s*(?:이|가|은|는)(?=\s|$)/u;
+
 // Only the year clause is parsed locally. The planner still classifies the
 // remaining public question with its original enum-only schema and no graph data.
 function questionPlan(question) {
@@ -83,15 +90,18 @@ function questionPlan(question) {
   if (!found) return null;
   const { operator, match } = found;
   const before = normalized.slice(0, match.index);
-  // An English clause that describes the selected node itself ("neighbors of this paper published
-  // after 2020", "... if it was published after 2020") filters that node, not its peers. A bare
-  // clause after the node ("papers citing this paper after 2020") still reads as the citing papers'
-  // year. A Korean clause whose subject is the selected node ("이 논문이 2020년 이후") filters the node.
-  const nearest = before.replace(SELECTED_NODE, ' \u0000 ').match(/.*(\u0000|\b(?:nodes?|papers?|articles?|neighbou?rs?|edges?|links?|connections?)\b)(.*)$/su);
-  const describesNode = nearest?.[1] === '\u0000'
-    && /^\s*,?\s*(?:(?:that|which)\s+(?:was|is|were|got)\s+|(?:if|when)\s+it\s+(?:was|is)\s+)?(?:published|written|released|appeared|issued|came out)\s*$/u.test(nearest[2]);
-  if (/[a-z]/u.test(match[0]) ? describesNode || /\b(?:it|its|it's|itself)\b/u.test(normalized)
-    : /(?:이|현재|선택한|선택된)\s*(?:노드|논문)\s*(?:이|가|은|는)\s*$/u.test(before)) return null;
+  // A clause that describes the selected node itself ("neighbors of this paper published after
+  // 2020", "neighbors if this paper was published after 2020", "if it was published after 2020")
+  // filters that node, not its peers. A bare clause after the node ("papers citing this paper after
+  // 2020", "papers that cite it after 2020") still dates the citing papers. In Korean, a selected-node
+  // subject anywhere before the clause ("이 논문이 만약 2020년 이후에") or a 의 clause that modifies
+  // the selected node ("2020년 이후의 이 논문") does the same.
+  const after = normalized.slice(match.index + match[0].length);
+  if (/[a-z]/u.test(match[0])) {
+    const marked = before.replace(SELECTED_NODE, ' \u0000 ').replace(ENGLISH_NODE_REF, ' \u0000 ');
+    const nearest = marked.match(/.*(\u0000|\b(?:nodes?|papers?|articles?|neighbou?rs?|edges?|links?|connections?)\b)(.*)$/su);
+    if (nearest?.[1] === '\u0000' && NODE_PARTICIPLE.test(nearest[2])) return null;
+  } else if (SELECTED_SUBJECT.test(before) || (/의$/u.test(match[0]) && /^\s*(?:이|현재|선택한|선택된|본)\s*(?:노드|논문)/u.test(after))) return null;
   let remaining = normalized.slice(0, match.index) + ' ' + normalized.slice(match.index + match[0].length);
   // A second date, range, negation, or qualification cannot be silently erased.
   if (/\d|\b(?:not|never|without|unless|inclusive|exclusive|between|until|or|since|before|after|during|through|around|circa|approximately|bc|bce|ad|ce|fiscal)\b|아닌|않|아니|제외|부터|까지|쯤|경/u.test(remaining)) return null;
@@ -293,8 +303,17 @@ async function ask(request, env) {
       'X-Netview-Upstream-Status': error?.name === 'TimeoutError' ? 'timeout' : 'connection',
     });
   }
+  let output;
   try {
-    const output = await result.json();
+    output = JSON.parse(await result.text());
+  } catch (error) {
+    // A body that stops mid-stream is an upstream failure, not a bad model answer.
+    if (error instanceof SyntaxError) return json({ error: 'invalid_ai_response' }, 502);
+    return json({ error: 'ai_unavailable' }, 503, {
+      'X-Netview-Upstream-Status': error?.name === 'TimeoutError' ? 'timeout' : 'body',
+    });
+  }
+  try {
     const op = modelOp(output);
     const body = plan.yearFilter
       ? ['neighbors', 'incoming', 'outgoing'].includes(op) ? { op, yearFilter: plan.yearFilter } : { op: 'unsupported' }
