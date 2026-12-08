@@ -8,6 +8,7 @@ export function indexGraph(g) {
   const hasDirection=g.edges.length?g.edges.some(e=>e.directed??g.directed):g.directed
   return {nodes,adjacent,directed:g.directed,hasDirection}
 }
+export const BLANK_RELATION='(관계 없음)'
 export const other=(e,id)=>e.source===id?e.target:e.source
 // Saved answers must fit the replay limits in session.js, whatever the labels and attributes hold.
 export const ANSWER_TITLE_MAX=2048, ANSWER_BODY_MAX=16384
@@ -71,7 +72,7 @@ function answer(idx,id,op,yearFilter,converted){
   const evidence=selected.slice(0,16)
   const peerRefs=yearFilter?.target==='peer'?[...new Set(evidence.map(e=>other(e,id)))].map(k=>idx.nodes.get(k)).filter(n=>Number.isInteger(n.row)).map(n=>nodeRef(n,converted)):[]
   const qualifier=yearFilter?', '+(yearFilter.target==='peer'?'상대 노드':'엣지')+' 연도 '+yearSymbols[yearFilter.operator]+' '+yearFilter.year:''
-  const body=op==='relations'?[...counts].slice(0,30).map(([k,v])=>(k||'(관계 없음)')+' '+v+'건').join(', '):peers.slice(0,25).map(k=>idx.nodes.get(k).label).join(', ')||'다른 노드 없음'
+  const body=op==='relations'?[...counts].slice(0,30).map(([k,v])=>(k||BLANK_RELATION)+' '+v+'건').join(', '):peers.slice(0,25).map(k=>idx.nodes.get(k).label).join(', ')||'다른 노드 없음'
   return {title:(op==='relations'?'관계 유형 '+counts.size+'종':({neighbors:'직접 연결',incoming:'들어오는 연결',outgoing:'나가는 연결'}[op])+': 이웃 '+peers.length+'개 / 엣지 '+selected.length+'개')+qualifier,
     body:body+(unknown?'\n연도 미상 또는 유효하지 않은 연결 '+unknown+'개 제외':'')+directionNote,refs:[...evidence.map(e=>'엣지 '+rowRef(e.row)),...peerRefs],rowIds:evidence.map(e=>e.row).filter(Number.isInteger)}
 }

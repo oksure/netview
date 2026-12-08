@@ -68,4 +68,6 @@ test('a neighbour whose only spoke is cut by the cap leaves the view instead of 
   const linked=new Set(v.links.flatMap(l=>[l.source,l.target]))
   assert.ok(v.nodes.every(n=>linked.has(n.id)))
   assert.ok(v.nodes.length>300)
+  assert.equal(v.omitted,ids.length-v.nodes.length)
+  assert.ok(v.omitted>0)
 })

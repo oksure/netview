@@ -14,6 +14,7 @@ export const canShowAll=g=>g.nodes.length<=500 && g.edges.length<=4000
 
 export function projectGraph(g,idx,types,focus,expanded=[],relation=''){
   const accepts=e=>!relation||e.relation===relation
+  let omitted=0
   let nodes=g.nodes,edges=relation?g.edges.filter(accepts):g.edges
   if(focus!==null){
     const roots=[focus,...expanded.filter(k=>k!==focus&&idx.nodes.has(k)).slice(0,20)]
@@ -34,10 +35,11 @@ export function projectGraph(g,idx,types,focus,expanded=[],relation=''){
     const tier=e=>firsts.has(e)?rank(e):3+rank(e)
     edges=inside.length<=400?inside:[0,1,3,4,5].flatMap(t=>inside.filter(e=>tier(e)===t)).slice(0,400)
     // A neighbour whose only spoke fell past the cap would float unlinked, so it leaves the view too.
-    if(edges.length<inside.length){const linked=new Set(roots);for(const e of edges){linked.add(e.source);linked.add(e.target)};nodes=nodes.filter(n=>linked.has(n.id))}
+    if(edges.length<inside.length){const linked=new Set(roots);for(const e of edges){linked.add(e.source);linked.add(e.target)};const before=nodes.length;nodes=nodes.filter(n=>linked.has(n.id));omitted=before-nodes.length}
   }
   const scale=weightScale(g)
   return {
+    omitted,
     nodes:nodes.map(n=>({id:n.id,label:n.label,type:n.type,color:types.get(n.type),size:4+Math.min(6,Math.sqrt(idx.adjacent.get(n.id).length)/1.6)})),
     links:edges.map(e=>({source:e.source,target:e.target,directed:e.directed??g.directed,value:scale?scale.width(e.weight):1}))
   }

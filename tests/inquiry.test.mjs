@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {indexGraph,inquire} from '../src/inquiry.js'
+import {indexGraph,inquire,BLANK_RELATION} from '../src/inquiry.js'
 import {buildGraph,parseCsv} from '../src/data.js'
 import {createSession} from '../src/session.js'
 const idx=indexGraph({directed:true,nodes:['a','b','c','x'].map(id=>({id,label:id})),edges:[['a','b'],['a','b'],['b','c'],['a','a']].map(([source,target],i)=>({source,target,relation:'knows',row:i+2}))})
@@ -268,5 +268,5 @@ test('example answers call record numbers converted, and a blank relation never 
   assert.deepEqual(inquire(g,'a','attributes').refs,['노드 CSV #3'])
   assert.deepEqual(inquire(g,'a','attributes',undefined,true).refs,['노드 변환 레코드 #3'])
   const body=inquire(g,'a','relations').body
-  assert.match(body,/\(관계 없음\) 1건/);assert.match(body,/유형 미지정 1건/)
+  assert.ok(body.includes(BLANK_RELATION+' 1건'));assert.match(body,/유형 미지정 1건/)
 })
