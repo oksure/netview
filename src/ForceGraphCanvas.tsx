@@ -380,6 +380,7 @@ export default function ForceGraphCanvas({
   const [dragging, setDragging] = useState(false);
   const draggingRef = useRef(false);
   const heldRef = useRef(new Set<string>());
+  const reheatedRef = useRef(false);
   const releaseHeld = useCallback(() => {
     for (const id of heldRef.current) {
       const node = store.nodes.get(id) as GraphNode | undefined;
@@ -393,6 +394,7 @@ export default function ForceGraphCanvas({
   const handleNodeDrag = useCallback((node: GraphNode) => {
     if (draggingRef.current) return;
     draggingRef.current = true;
+    reheatedRef.current = false;
     setDragging(true);
     releaseHeld();
     if (physicsRef.current.mode !== "force" || physicsRef.current.frozen) return;
@@ -414,12 +416,14 @@ export default function ForceGraphCanvas({
   const handleNodeDragEnd = useCallback((node: GraphNode) => {
     draggingRef.current = false;
     setDragging(false);
+    // A drag let go before its first reheat leaves no engine run to release the held nodes.
+    if (!reheatedRef.current) releaseHeld();
     // No reheat here: the layout is already warm from the drag and cools from 0.3 or below
     // (see the drag warmth below). A full reheat would throw the neighbourhood around.
     store.pin(node);
     setReplayHeld(false);
     publishPins();
-  }, [store, publishPins]);
+  }, [store, publishPins, releaseHeld]);
 
   const labelText = useCallback((node: GraphNode) => {
     const label = String(node.name ?? node.label ?? node.id);
@@ -522,6 +526,9 @@ export default function ForceGraphCanvas({
   // resistFingerprinting) could not select a node at all. Distance in graph space has neither
   // problem. Presses on bare canvas still go to the library for panning and background clicks.
   const pressRef = useRef<null | {node: GraphNode; pointerId: number; x: number; y: number; dx: number; dy: number; touch: boolean; moved: boolean}>(null);
+  // Pointers the library owns (a finger that went down on bare canvas): a later finger on a node
+  // must not turn a pinch into a node drag.
+  const backgroundPointersRef = useRef(new Set<number>());
   const [tooltip, setTooltip] = useState<null | {x: number; y: number; text: string; left: boolean; up: boolean}>(null);
   const physicsLive = mode === "force" && !frozen;
 
@@ -579,8 +586,8 @@ export default function ForceGraphCanvas({
     if (press) { if (press.pointerId !== e.pointerId) endPress(press.pointerId, false); return; }
     if (e.pointerType === "mouse" && e.button !== 0) return;
     const p = localPoint(e), touch = e.pointerType !== "mouse";
-    const node = nodeAt(p.x, p.y, touch);
-    if (!node) return;
+    const node = touch && backgroundPointersRef.current.size ? null : nodeAt(p.x, p.y, touch);
+    if (!node) { if (touch) backgroundPointersRef.current.add(e.pointerId); return; }
     const g = fgRef.current.screen2GraphCoords(p.x, p.y);
     pressRef.current = {node, pointerId: e.pointerId, x: p.x, y: p.y, dx: (node.x ?? 0) - g.x, dy: (node.y ?? 0) - g.y, touch, moved: false};
     // Keep the press away from d3-zoom (no pan) and from force-graph's click handling.
@@ -613,9 +620,11 @@ export default function ForceGraphCanvas({
   }, [localPoint, handleNodeDrag, nodeAt, setHover, endPress]);
 
   const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    backgroundPointersRef.current.delete(e.pointerId);
     if (endPress(e.pointerId, true)) e.stopPropagation();
   }, [endPress]);
   const handlePointerCancel = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    backgroundPointersRef.current.delete(e.pointerId);
     if (endPress(e.pointerId, false)) e.stopPropagation();
   }, [endPress]);
 
@@ -644,10 +653,13 @@ export default function ForceGraphCanvas({
     hotRef.current = true;
     setHot(true);
     let frame = 0;
-    const warm = () => { fgRef.current?.d3ReheatSimulation(); frame = requestAnimationFrame(warm); };
+    const warm = () => { reheatedRef.current = true; fgRef.current?.d3ReheatSimulation(); frame = requestAnimationFrame(warm); };
     // Start once the steep decay is in place: the first reheat must not tick at the normal decay.
     frame = requestAnimationFrame(() => { frame = requestAnimationFrame(warm); });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (!reheatedRef.current) { hotRef.current = false; setHot(false); }
+    };
   }, [dragging, physicsLive]);
 
   const nodeCanvasObject = useCallback(
@@ -773,7 +785,7 @@ export default function ForceGraphCanvas({
         maxZoom={12}
         nodeId="id"
       />}
-      {tooltip && <div className="graphTooltip" role="tooltip" style={{left: tooltip.x, top: tooltip.y,
+      {tooltip && showTooltip && !showLabels && !dragging && <div className="graphTooltip" role="tooltip" style={{left: tooltip.x, top: tooltip.y,
         transform: `translate(${tooltip.left ? "calc(-100% - 12px)" : "12px"}, ${tooltip.up ? "calc(-100% - 12px)" : "12px"})`}}>{tooltip.text}</div>}
     </div>
   );

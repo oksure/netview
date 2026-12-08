@@ -30,8 +30,8 @@ ap.add_argument("--trace", default="", help="node id (or \"camera\") to print af
 ap.add_argument("--scale", type=float, default=1.0, help="device pixel ratio")
 ap.add_argument("--touch", action="store_true", help="touch screen on tablet and phone")
 ap.add_argument("--rfp", action="store_true", help="Firefox privacy.resistFingerprinting")
-ap.add_argument("--share-fallback", default="static", choices=["static", "none"],
-                help="static: serve the root page for a 404 share address (plain static server); none: the server must")
+ap.add_argument("--share-fallback", default="none", choices=["static", "none"],
+                help="none: the server itself must answer a share address; static: serve the root page for a 404 one (plain static server only)")
 args = ap.parse_args()
 
 VIEWPORTS = {"desktop": (1440, 900), "laptop": (1280, 720), "tablet": (820, 1180), "phone": (390, 844)}
@@ -156,6 +156,7 @@ def drag(page, x, y, dx, dy, steps=14):
     page.mouse.move(x + dx * i / steps, y + dy * i / steps)
     page.wait_for_timeout(16)
   page.mouse.up()
+  return x + dx, y + dy
 
 
 def focus_text(page):
@@ -534,7 +535,8 @@ def sc_click_selects(page, vp):
       wheel(page, -200)
       page.wait_for_timeout(30)
     nodes = probe.nodes()
-    k = free_node_far_from(probe, nodes, set())
+    current = focus_text(page)
+    k = free_node_far_from(probe, nodes, {j for j, n in nodes.items() if n["label"] == current})
     x, y = probe.page_xy(k)
     page.mouse.click(x, y)
     expect(page.get_by_test_id("focus")).to_have_text(nodes[k]["label"])
@@ -562,11 +564,17 @@ def sc_touch_drag(page, vp):
   before = probe.settle()
   a = free_node_far_from(probe, before, set())
   # Beyond the mouse reach (disc + 3 px, at least 7 px) and inside the finger reach (+10 px, at least 14 px).
-  off = max(before[a]["r"] + 3, 7) + 4
-  lonely = [k for k in before if not before[k]["pinned"] and all(
-    math.dist((before[k]["sx"], before[k]["sy"]), (o["sx"], o["sy"])) > off + 30 for j, o in before.items() if j != k)]
+  reach = lambda k: max(before[k]["r"] + 3, 7) + 4
+  box = probe.canvas_box()
+  def pressable(k):
+    n, off = before[k], reach(k)
+    return (not n["pinned"] and 20 < n["sx"] + off < box["width"] - 20 and 90 < n["sy"] < box["height"] - 60
+            and hittable(page, box["x"] + n["sx"] + off, box["y"] + n["sy"])
+            and all(math.dist((n["sx"], n["sy"]), (o["sx"], o["sy"])) > off + 30 for j, o in before.items() if j != k))
+  lonely = [k for k in before if pressable(k)]
   if lonely:
     a = lonely[0]
+  off = reach(a)
   x, y = probe.page_xy(a)
   # A mouse pressed there grabs bare canvas: the node itself stays put.
   drag(page, x + off, y, -40, 0)
@@ -615,6 +623,38 @@ def sc_finger_drag(page, vp):
   return f"moved {moved:.0f}"
 
 
+def sc_pinch_over_node(page, vp):
+  """A pinch whose first finger is on bare canvas and second on a node zooms; it must not pin the node."""
+  if not args.touch or vp in ("desktop", "laptop"):
+    return "skipped (no touch screen)"
+  if page.context.browser.browser_type.name != "chromium":
+    return "skipped (real touch input needs Chromium's CDP)"
+  probe = open_app(page)
+  before = probe.settle()
+  a = free_node_far_from(probe, before, set())
+  x, y = probe.page_xy(a)
+  box = probe.canvas_box()
+  free = lambda px, py: hittable(page, px, py) and all(
+    math.dist((box["x"] + n["sx"], box["y"] + n["sy"]), (px, py)) > 30 for n in before.values())
+  spot = next(((x + dx, y + dy) for dx, dy in [(-70, 0), (70, 0), (0, -70), (0, 70), (-70, -70), (70, 70)]
+               if box["x"] < x + dx < box["x"] + box["width"] and 90 < y + dy < box["height"] - 60 and free(x + dx, y + dy)), None)
+  if not spot:
+    return "skipped (no bare canvas beside the node)"
+  bx, by = spot
+  cdp = page.context.new_cdp_session(page)
+  def touch(kind, points):
+    cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": px, "y": py, "id": i} for i, (px, py) in points.items()]})
+  touch("touchStart", {1: (bx, by)})
+  touch("touchStart", {1: (bx, by), 2: (x, y)})
+  for i in range(1, 13):
+    page.wait_for_timeout(16)
+    touch("touchMove", {1: (bx + (bx - x) * i / 24, by + (by - y) * i / 24), 2: (x - (bx - x) * i / 24, y - (by - y) * i / 24)})
+  touch("touchEnd", {})
+  page.wait_for_timeout(150)
+  check("pinch did not pin the node", not probe.nodes()[a]["pinned"], a)
+  return "ok"
+
+
 def sc_menu_closes_on_node(page, vp):
   """An open session menu closes when the user presses a node (the canvas keeps node presses from
   bubbling, so the menu must listen in the capture phase)."""
@@ -637,14 +677,15 @@ def sc_tap_selects(page, vp):
     return "skipped (no touch screen)"
   probe = open_app(page)
   nodes = probe.settle()
-  k = free_node_far_from(probe, nodes, set())
+  current = focus_text(page)
+  k = free_node_far_from(probe, nodes, {j for j, n in nodes.items() if n["label"] == current})
   x, y = probe.page_xy(k)
   page.touchscreen.tap(x, y)
   expect(page.get_by_test_id("focus")).to_have_text(nodes[k]["label"])
   return "ok"
 
 
-SCENARIOS = {f.__name__[3:]: f for f in [sc_click_selects, sc_touch_drag, sc_finger_drag, sc_menu_closes_on_node, sc_tap_selects, sc_share_link, sc_ai_sign_in_gate, sc_pin_drift, sc_drag_does_not_shake, sc_select_keeps_layout,
+SCENARIOS = {f.__name__[3:]: f for f in [sc_click_selects, sc_touch_drag, sc_finger_drag, sc_pinch_over_node, sc_menu_closes_on_node, sc_tap_selects, sc_share_link, sc_ai_sign_in_gate, sc_pin_drift, sc_drag_does_not_shake, sc_select_keeps_layout,
              sc_offscreen_selection_pans, sc_home, sc_ego_refits, sc_fit_button, sc_unpin_all, sc_datasets_first_screen]}
 
 
@@ -673,11 +714,11 @@ def monkey(page, vp, steps, seed):
     k = visible_node()
     if k:
       x, y = probe.page_xy(k); dx, dy = rnd.randint(-120, 120), rnd.randint(-90, 90)
-      drag(page, x, y, dx, dy); page.wait_for_timeout(50)
+      rx, ry = drag(page, x, y, dx, dy); page.wait_for_timeout(50)
       # In a dense cluster the drag may grab a node drawn on top of k: the one that was
       # really moved is the one now under the release point.
       box, nodes = probe.canvas_box(), probe.nodes()
-      moved = min(nodes, key=lambda i: math.dist((box["x"] + nodes[i]["sx"], box["y"] + nodes[i]["sy"]), (x + dx, y + dy)))
+      moved = min(nodes, key=lambda i: math.dist((box["x"] + nodes[i]["sx"], box["y"] + nodes[i]["sy"]), (rx, ry)))
       if nodes[moved]["pinned"]: pins[moved] = nodes[moved]
       return f"drag {moved}"
   def act_peer():
@@ -816,7 +857,7 @@ def run(engine_name, pw):
       try:
         note = monkey(page, vp, args.monkey, args.seed + zlib.crc32(vp.encode()) % 1000) if fn is None else fn(page, vp)
         check("no page errors", not errors, "; ".join(errors[:3]))
-        results.append(f"PASS {label}: {note}")
+        results.append(f"{'SKIP' if str(note).startswith('skipped') else 'PASS'} {label}: {note}")
       except Exception as e:
         failures.append(f"FAIL {label}: {str(e).splitlines()[0][:300]}")
         if args.shots:
@@ -830,7 +871,8 @@ def run(engine_name, pw):
 with sync_playwright() as pw:
   for engine in (["chromium", "webkit", "firefox"] if args.engine == "all" else [args.engine]):
     run(engine, pw)
-print(f"\n{len(results)} passed, {len(failures)} failed")
+skips = sum(r.startswith("SKIP") for r in results)
+print(f"\n{len(results) - skips} passed, {skips} skipped, {len(failures)} failed")
 for f in failures:
   print(f)
 sys.exit(1 if failures else 0)
