@@ -2,6 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {indexGraph,inquire} from '../src/inquiry.js'
 import {buildGraph,parseCsv} from '../src/data.js'
+import {createSession} from '../src/session.js'
 const idx=indexGraph({directed:true,nodes:['a','b','c','x'].map(id=>({id,label:id})),edges:[['a','b'],['a','b'],['b','c'],['a','a']].map(([source,target],i)=>({source,target,relation:'knows',row:i+2}))})
 test('counts unique peers and preserves parallel/self edges',()=>{assert.match(inquire(idx,'a','outgoing').title,/이웃 1개 . 엣지 3개/);assert.deepEqual(inquire(idx,'a','incoming').refs,['엣지 #5'])})
 test('two-hop shortest path and isolated nodes',()=>{assert.match(inquire(idx,'a','twohop').body,/c/);assert.match(inquire(idx,'x','neighbors').title,/이웃 0개/)})
@@ -236,4 +237,27 @@ test('explicit mixed CSV direction mapping feeds inquiry counts and composes wit
   }
   const unmapped=buildGraph({...options,directed:false,edgeMapping:{source:'source',target:'target',year:'year'}})
   assert.equal(inquire(indexGraph(unmapped),'a','incoming').title,'방향이 없는 데이터입니다.')
+})
+
+test('answers keep only real CSV rows in rowIds, so a replay with rowless edges still saves',()=>{
+  const g={name:'G',directed:false,nodes:['a','b','c'].map(id=>({id,label:id,type:'t',attrs:{}})),edges:[{source:'a',target:'b',relation:'r'},{source:'b',target:'c',relation:'r',row:3}]}
+  const idx=indexGraph(g)
+  const two=inquire(idx,'a','twohop'),near=inquire(idx,'b','neighbors')
+  assert.deepEqual(two.rowIds,[3]);assert.deepEqual(two.refs,['엣지 #? → #3'])
+  assert.deepEqual(near.rowIds,[3]);assert.deepEqual(near.refs,['엣지 #?','엣지 #3'])
+  for(const [op,answer] of [['twohop',two],['neighbors',near]])
+    assert.doesNotThrow(()=>createSession(g,{path:['a'],scope:'ego',mode:'force',frozen:false,labels:true,answers:[['a',{q:op,...answer}]]}))
+})
+
+test('long labels and attributes are clipped to the replay title and body limits',()=>{
+  const g={name:'G',directed:false,nodes:[{id:'a',label:'긴'.repeat(5000),type:'t',attrs:{note:'x'.repeat(16000),more:'y'.repeat(16000)}}],edges:[]}
+  const answer=inquire(indexGraph(g),'a','attributes')
+  assert.equal(answer.title.length,2048);assert.ok(answer.title.endsWith('…'))
+  assert.equal(answer.body.length,16384)
+  assert.doesNotThrow(()=>createSession(g,{path:['a'],scope:'ego',mode:'force',frozen:false,labels:true,answers:[['a',{q:'속성',...answer}]]}))
+})
+
+test('peer year refs name the row source the same way attribute refs do',()=>{
+  const g={directed:false,nodes:[{id:'a',label:'a',attrs:{}},{id:'b',label:'b',attrs:{year:2020},row:4,rowSource:'edges'}],edges:[{source:'a',target:'b',relation:'r',row:2}]}
+  assert.deepEqual(inquire(indexGraph(g),'a','neighbors',{target:'peer',operator:'gte',year:2000}).refs,['엣지 #2','엣지 CSV #4'])
 })

@@ -1,5 +1,6 @@
 import Papa from 'papaparse';
 import {catalog} from './datasets.js';
+import {ANSWER_BODY_MAX, ANSWER_TITLE_MAX} from './inquiry.js';
 
 export const SESSION_FORMAT = 'netview-session';
 export const SESSION_VERSION = 1;
@@ -116,7 +117,7 @@ export function validateGraph(value) {
 }
 
 function validateView(value, graph) {
-  object(value, ['path', 'scope', 'mode', 'frozen', 'labels', 'expanded', 'answers', 'layout', 'relation', 'aiAllowed'], 'View');
+  object(value, ['path', 'scope', 'mode', 'frozen', 'labels', 'expanded', 'answers', 'layout', 'relation', 'aiAllowed', 'history'], 'View');
   const ids = new Set(graph.nodes.map(node => node.id));
   const id = value => {
     text(value, 'View node ID', 1024, false);
@@ -145,8 +146,8 @@ function validateView(value, graph) {
       if (!rows.has(value)) fail('Answer record is not in the graph.');
       return value;
     });
-    return [key, {q: text(answer.q, 'Question', 400), title: text(answer.title, 'Answer title', 2048),
-      body: text(answer.body, 'Answer body'), refs: list(answer.refs, 'Answer references', 1000)
+    return [key, {q: text(answer.q, 'Question', 400), title: text(answer.title, 'Answer title', ANSWER_TITLE_MAX),
+      body: text(answer.body, 'Answer body', ANSWER_BODY_MAX), refs: list(answer.refs, 'Answer references', 1000)
         .map(value => text(value, 'Answer reference', 2048)), rowIds,
       ...(own(answer, 'plan') ? {plan: validatePlan(answer.plan)} : {})}];
   });
@@ -168,15 +169,31 @@ function validateView(value, graph) {
       }
       return node;
     });
-    const camera = saved.camera == null ? null : object(saved.camera, ['x', 'y', 'k'], 'Camera');
-    if (camera && number(camera.k, 'Camera zoom', 1000) < 0.01) fail('Invalid camera zoom.');
-    layout = {version: 1, nodes,
-      camera: camera ? {x: number(camera.x, 'Camera x', 1e6), y: number(camera.y, 'Camera y', 1e6), k: camera.k} : null};
+    layout = {version: 1, nodes, camera: validateCamera(saved.camera)};
   }
+  // One entry per earlier step of the path (null when that step's view is unknown), so Back
+  // behaves the same before and after a save.
+  const history = own(value, 'history') ? list(value.history, 'History', Math.max(0, path.length - 1)).map(entry => {
+    if (entry === null) return null;
+    object(entry, ['scope', 'mode', 'frozen', 'labels', 'expanded', 'relation', 'camera'], 'History entry');
+    if (!['all', 'ego'].includes(entry.scope)) fail('Invalid history scope.');
+    if (!['force', 'circle', 'columns'].includes(entry.mode)) fail('Invalid history layout mode.');
+    return {scope: entry.scope, mode: entry.mode, frozen: boolean(entry.frozen, 'History frozen'), labels: boolean(entry.labels, 'History labels'),
+      expanded: uniqueIds(entry.expanded, 'History expanded nodes'), relation: text(entry.relation, 'History relationship filter'),
+      camera: validateCamera(entry.camera)};
+  }) : null;
   return {path, scope: value.scope, mode: value.mode, frozen: boolean(value.frozen, 'Frozen'),
     labels: boolean(value.labels, 'Labels'), expanded: uniqueIds(value.expanded ?? [], 'Expanded nodes'), answers, layout,
     ...(own(value, 'relation') ? {relation: text(value.relation, 'Relationship filter')} : {}),
-    ...(own(value, 'aiAllowed') ? {aiAllowed: boolean(value.aiAllowed, 'AI allowed')} : {})};
+    ...(own(value, 'aiAllowed') ? {aiAllowed: boolean(value.aiAllowed, 'AI allowed')} : {}),
+    ...(history ? {history} : {})};
+}
+
+function validateCamera(value) {
+  if (value == null) return null;
+  const camera = object(value, ['x', 'y', 'k'], 'Camera');
+  if (number(camera.k, 'Camera zoom', 1000) < 0.01) fail('Invalid camera zoom.');
+  return {x: number(camera.x, 'Camera x', 1e6), y: number(camera.y, 'Camera y', 1e6), k: camera.k};
 }
 
 export function createSession(graph, view) {
@@ -325,7 +342,7 @@ export function graphCsv(graph, kind) {
   const keys = [...new Set(records.flatMap(record => Object.keys(record.attrs ?? {})))].sort();
   if (keys.length > 100) fail('CSV export supports at most 100 distinct attribute columns.');
   const data = [core.concat(keys.map(key => `attrs.${key}`)), ...records.map(record =>
-    core.map(key => record[key] ?? '').concat(keys.map(key => record.attrs?.[key] ?? '')))];
+    core.map(key => record[key] ?? '').concat(keys.map(key => (record.attrs && own(record.attrs, key) ? record.attrs[key] : null) ?? '')))];
   const source = '\ufeff' + Papa.unparse(data.map(record => record.map(safeCsvCell)), {quotes: true, newline: '\r\n'});
   if (bytes(source) > MAX_SESSION_BYTES * 2) fail('CSV export is too large.');
   return source;

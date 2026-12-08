@@ -144,7 +144,8 @@ export default function ForceGraphCanvas({
   const cameraRef = useRef(createLayoutCamera(restoredLayout?.camera));
   const camera = cameraRef.current;
   // Replay opens at the saved positions, without a browser-dependent warmup.
-  // Physics controls or a drag resume the simulation; selection/pan do not.
+  // Physics controls, a drag or a changed node set resume the simulation; pan and a selection
+  // that keeps the same nodes do not.
   const [replayHeld, setReplayHeld] = useState(Boolean(restoredLayout?.nodes.length));
   const physicsRef = useRef({gravity, chargeStrength, linkDistance, mode, frozen});
   const previousModeRef = useRef(mode);
@@ -307,8 +308,12 @@ export default function ForceGraphCanvas({
     const seen = reheatRef.current;
     if (seen.layoutData !== layoutData || seen.physics !== physics) {
       const before = new Set(seen.layoutData?.nodes.map(node => node.id) ?? []);
-      // A different node set (new focus, expanded neighbours) is a new picture: fit it again.
-      if (seen.layoutData && (before.size !== layoutData.nodes.length || layoutData.nodes.some(node => !before.has(node.id)))) refit(400);
+      // A different node set (new focus, expanded neighbours) is a new picture: fit it again,
+      // and let the simulation place the new nodes instead of keeping the restored layout frozen.
+      if (seen.layoutData && (before.size !== layoutData.nodes.length || layoutData.nodes.some(node => !before.has(node.id)))) {
+        setReplayHeld(false);
+        refit(400);
+      }
       reheatRef.current = {layoutData, physics};
       fg.d3ReheatSimulation();
     }

@@ -37,3 +37,17 @@ test('edge width follows the whole-graph weight range, not the visible subset',(
   assert.equal(weightScale({nodes:[],edges:[{source:'a',target:'b'}]}),null)
   assert.equal(projectGraph({...g,edges:[{source:'a',target:'b'}]},indexGraph({...g,edges:[{source:'a',target:'b'}]}),types,null).links[0].value,1)
 })
+test('over the 400-edge cap, every expanded root keeps the edge to each new peer',()=>{
+  const ids=['f','r',...Array.from({length:60},(_,i)=>'p'+i),...Array.from({length:60},(_,i)=>'q'+i)]
+  const edges=[{source:'f',target:'r'}]
+  for(let i=0;i<60;i++)for(let j=i+1;j<60;j++)if(edges.length<500)edges.push({source:'p'+i,target:'p'+j})
+  for(let i=0;i<60;i++)edges.push({source:'f',target:'p'+i},{source:'r',target:'q'+i})
+  const g={nodes:ids.map(id=>({id,label:id,type:'t'})),edges},idx=indexGraph(g),view=projectGraph(g,idx,new Map(),'f',['r'])
+  assert.equal(view.links.length,400)
+  for(let i=0;i<60;i++)assert.ok(view.links.some(e=>e.source==='r'&&e.target==='q'+i),'q'+i)
+})
+test('a self-loop neither lists the root as its own peer nor uses a peer slot',()=>{
+  const peers=Array.from({length:80},(_,i)=>'p'+i)
+  const g={nodes:['a',...peers].map(id=>({id,label:id,type:'t'})),edges:[{source:'a',target:'a'},...peers.map(p=>({source:'a',target:p}))]}
+  assert.equal(projectGraph(g,indexGraph(g),new Map(),'a').nodes.length,81)
+})

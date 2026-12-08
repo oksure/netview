@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareNeighborhoods, hasDirectedEdge } from '../src/compare.js';
+import { compareNeighborhoods, comparisonState, hasDirectedEdge, MAX_PATHS_PER_NODE } from '../src/compare.js';
 import { supply, citations } from '../src/datasets/synthetic.js';
 
 const ids = result => Object.fromEntries(Object.entries(result.groups).map(([key, entries]) => [key, entries.map(entry => entry.node.id)]));
@@ -133,4 +133,24 @@ test('an edgeless graph keeps its declared direction', () => {
   assert.equal(hasDirectedEdge({ directed: true, nodes: [{ id: 'a' }], edges: [] }), true);
   assert.equal(hasDirectedEdge({ directed: false, nodes: [{ id: 'a' }], edges: [] }), false);
   assert.equal(hasDirectedEdge({ directed: true, nodes: [], edges: [{ source: 'a', target: 'b', directed: false }] }), false);
+});
+
+test('two-hop proof paths are capped per node, shortest first, with the full count kept', () => {
+  const vias = Array.from({ length: 50 }, (_, i) => 'v' + i);
+  const graph = { name: 'Hub', directed: false,
+    nodes: ['a', 'b', 'x', ...vias].map(id => ({ id, label: id, attrs: {} })),
+    edges: [...vias.flatMap(v => [{ source: 'a', target: v }, { source: v, target: 'x' }]), { source: 'a', target: 'x' }]
+      .map((edge, index) => ({ ...edge, relation: 'r', row: index + 2 })) };
+  const x = compareNeighborhoods(graph, 'a', 'b', { hops: 2 }).groups.aOnly.find(entry => entry.node.id === 'x');
+  assert.equal(x.aPaths.length, MAX_PATHS_PER_NODE);
+  assert.equal(x.aTotal, 51);
+  assert.equal(Math.min(...x.aPaths.map(path => path.edges.length)), 1);
+});
+
+test('a saved comparison is kept while it fits the graph and falls back to defaults otherwise', () => {
+  const saved = { a: 'beacon', b: 'atlas', direction: 'downstream', hops: 2 };
+  assert.deepEqual(comparisonState(supply, saved), saved);
+  const fallback = { a: supply.nodes[0].id, b: supply.nodes[1].id, direction: 'upstream', hops: 1 };
+  for (const bad of [null, { ...saved, a: 'missing' }, { ...saved, b: 'beacon' }, { ...saved, hops: 3 }, { ...saved, direction: 'sideways' }])
+    assert.deepEqual(comparisonState(supply, bad), fallback);
 });

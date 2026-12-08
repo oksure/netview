@@ -56,7 +56,9 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  // gives way to the sign-in buttons; the server enforces the same rule.
  const signedOut=cloud?.status?.enabled===true&&!cloud.status.account,providers=(cloud?.status?.providers??[]).filter(p=>p==='github'||p==='google')
  const [camera,setCamera]=useState({rev:0,snapshot:restored.layout}),[palette,showPalette]=useState(false)
- const lock=useRef(false),layoutRef=useRef(null),history=useRef([]),active=useRef(null),searchRef=useRef(null),composer=useRef(null)
+ // The comparison outlives the tab, so a trip to the map to check evidence does not reset it.
+ const [comparison,setComparison]=useState(null)
+ const lock=useRef(false),layoutRef=useRef(null),history=useRef(restored.history?.map(h=>h&&{...h,expanded:h.expanded.length?h.expanded:NONE})??[]),active=useRef(null),searchRef=useRef(null),composer=useRef(null)
  const idx=useMemo(()=>indexGraph(g),[g]), id=path.at(-1), node=idx.nodes.get(id), rows=idx.adjacent.get(id)
  active.current=id
  const weighted=useMemo(()=>g.edges.some(e=>typeof e.weight==='number'),[g])
@@ -81,10 +83,12 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
  const graph=useMemo(()=>projectGraph(g,idx,typeOrder,graphFocus,shownExpanded,relation),[g,idx,typeOrder,graphFocus,shownExpanded,relation])
  const filtered=useMemo(()=>g.nodes.filter(n=>(n.label+' '+n.id).toLowerCase().includes(query.toLowerCase())),[g,query])
  const [rowLimit,moreRows]=useState(40)
- function getView(){return {path,scope,mode,frozen,labels,expanded,relation,aiAllowed,answers:[...answers],layout:layoutRef.current?.()??null}}
+ // Back history travels with the view, so Back after a restore does what it did before saving.
+ function getView(){return {path,scope,mode,frozen,labels,expanded,relation,aiAllowed,answers:[...answers],layout:layoutRef.current?.()??null,
+   history:Array.from({length:Math.min(history.current.length,path.length-1)},(_,i)=>history.current[i]??null)}}
  function go(to){
    if(to===id||!idx.nodes.has(to))return
-   history.current[path.length-1]={scope,mode,frozen,labels,expanded,relation,layout:layoutRef.current?.()}
+   history.current[path.length-1]={scope,mode,frozen,labels,expanded,relation,camera:layoutRef.current?.()?.camera??null}
    if(path.length>=100){history.current.shift();setPath([...path.slice(1),to])}else setPath([...path,to])
    setExpanded(collapse);setQuestion('');setWarning('');moreRows(40);morePeers(40);setLinkStatus('')
  }
@@ -93,7 +97,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
    const prev=history.current[target]
    // Back restores the earlier view and, in the whole-graph view, its camera. Node positions and
    // pins stay as they are now: the user's later drags and pins are not undone.
-   if(prev){const now=layoutRef.current?.()??prev.layout,camera=prev.scope==='all'&&scope==='all'?prev.layout?.camera??null:null
+   if(prev){const now=layoutRef.current?.(),camera=prev.scope==='all'&&scope==='all'?prev.camera??null:null
      setScope(prev.scope);setMode(prev.mode);freeze(prev.frozen);setLabels(prev.labels);setExpanded(prev.expanded.length?prev.expanded:NONE);filterRelation(prev.relation);setCamera(c=>({rev:c.rev+1,snapshot:now&&{...now,camera}}))}
    else setExpanded(collapse)
    history.current.length=target;setPath(path.slice(0,target+1));setQuestion('');setWarning('');moreRows(40);morePeers(40);setLinkStatus('')
@@ -250,7 +254,7 @@ function Workspace({g,open,entry,choose,local,restored={},onRestore,theme,blocke
    <Tooltip content="화면 맞춤 (F)" side="top" align="end"><Button data-overlay variant="outline" size="icon" className="fit absolute bottom-3 right-3 z-[3] rounded-full bg-background/90 shadow-sm backdrop-blur-md" aria-label="화면 맞춤" onClick={()=>setFit(v=>v+1)}><LocateFixed aria-hidden="true"/></Button></Tooltip>
   </div>
   {tab==='table'&&<div className="tablewrap min-h-0 flex-1 overflow-auto p-4"><div className="overflow-hidden rounded-xl border bg-background shadow-xs"><table className="dataTable w-full border-collapse text-[13px]"><thead><tr className="border-b">{['CSV 행','출발','관계','도착'].map((h,i)=><th key={h} scope="col" className="sticky top-0 z-[1] h-10 whitespace-nowrap bg-muted/60 px-3 text-left text-xs font-medium text-muted-foreground backdrop-blur">{h}{i===0&&<sup>1</sup>}</th>)}{weighted&&<th scope="col" className="sticky top-0 z-[1] h-10 bg-muted/60 px-3 text-right text-xs font-medium text-muted-foreground backdrop-blur">가중치</th>}</tr></thead><tbody>{visibleRows.slice(0,rowLimit).map((e,i)=><tr key={i} className="border-b transition-colors last:border-0 hover:bg-muted/50"><td className="px-3 py-2.5 font-mono text-xs text-muted-foreground">#{e.row}</td><td className="px-3 py-2.5 break-all"><button type="button" className={tableLink} onClick={()=>go(e.source)}>{idx.nodes.get(e.source).label}</button></td><td className="px-3 py-2.5">{e.relation||<span className="text-muted-foreground">미지정</span>}</td><td className="px-3 py-2.5 break-all"><button type="button" className={tableLink} onClick={()=>go(e.target)}>{idx.nodes.get(e.target).label}</button></td>{weighted&&<td className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">{e.weight??'–'}</td>}</tr>)}</tbody></table>{!visibleRows.length&&<p className="px-3 py-4 text-xs text-muted-foreground">연결된 엣지가 없습니다.</p>}</div>{visibleRows.length>rowLimit&&<Button variant="outline" size="sm" className="mt-3" onClick={()=>moreRows(v=>v+40)}>40행 더 보기</Button>}<p className="mt-2.5 text-xs text-muted-foreground"><sup>1</sup> 헤더를 포함한 CSV 레코드 번호입니다.</p></div>}
-  {tab==='compare'&&entry?.key==='supply'&&<Compare g={g} onSelect={k=>{go(k);selectTab('map')}}/>}
+  {tab==='compare'&&entry?.key==='supply'&&<Compare g={g} state={comparison} onChange={setComparison} onSelect={k=>{go(k);selectTab('map')}}/>}
   {tab==='model'&&entry?.key==='model'&&<ModelDemo g={g} onSelect={k=>{go(k);selectTab('map')}}/>}
  </section>
  <aside className="inspector flex min-h-0 min-w-0 flex-col gap-3 overflow-auto bg-sidebar px-3 pb-3 pt-1" aria-label="선택한 노드">
@@ -292,7 +296,7 @@ function App(){
  const [shareTarget]=useState(()=>sharePath(window.location.pathname))
  const [shared,setShared]=useState(()=>shareTarget&&{...shareTarget,state:'loading'})
  function leaveShare(){if(window.location.pathname!=='/')window.history.replaceState(null,'','/'+window.location.hash);setShared(null)}
- function switchTo(k){setRestore({});select(k);if(window.location.hash)window.history.replaceState(null,'',window.location.pathname)}
+ function switchTo(k){setRestore({});select(k);if(window.location.hash)window.history.replaceState(null,'',window.location.pathname+window.location.search)}
  function restoreProject({graph,view},keepShare=false){
    if(!keepShare)leaveShare()
    const builtIn=view?.path?canonicalSourceKey(graph):null

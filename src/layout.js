@@ -152,7 +152,15 @@ export function createLayoutStore(initialLayout) {
       }
     },
     snapshot(camera = null) {
-      const entries = new Map(restored)
+      // Hidden, not-yet-prepared nodes follow the current mode too: in force mode their spot is
+      // the force position, not a fixed-layout slot saved while another mode was on.
+      const entries = new Map()
+      for (const [id, saved] of restored) {
+        const {forceX, forceY, ...entry} = saved, previous = force.get(id)
+        if (mode === 'force') Object.assign(entry, pins.get(id) ?? previous)
+        else if (validPoint(previous)) Object.assign(entry, {forceX: previous.x, forceY: previous.y})
+        entries.set(id, entry)
+      }
       for (const node of nodes.values()) {
         const entry = {id: node.id, ...point(node), pinned: pins.has(node.id)}
         const previous = mode !== 'force' ? force.get(node.id) : null

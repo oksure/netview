@@ -58,7 +58,7 @@ function Demo({ g, onSelect }) {
         {imported && <button type="button" className="model-icon" title="내장 점수 복원" aria-label="내장 점수 복원" onClick={() => { setImported(null); setError(''); setLimit(40); setFocus(''); setLabel('all'); }}><RotateCcw size={16} /></button>}
       </div>
     </div>
-    <p className="model-disclosure">합성 그래프, 오프라인 CPU 학습, 보류 평가(held-out)<br />연구비 사업의 결과도, 실증적 발견도, 실시간 추론도 아닙니다. 원점수는 확률이 아닙니다.</p>
+    {!imported && <p className="model-disclosure">합성 그래프, 오프라인 CPU 학습, 보류 평가(held-out)<br />연구비 사업의 결과도, 실증적 발견도, 실시간 추론도 아닙니다. 원점수는 확률이 아닙니다.</p>}
     {error && <p className="model-error" role="alert">{error}</p>}
     {!bundled && !imported && <p className="model-error" role="status">내장 점수가 이 그래프와 맞지 않습니다. 내장 예측과 지표를 표시하지 않습니다.</p>}
     {imported ? <div className="model-imported"><b>가져온 점수: 학습과 구조 미검증</b><span>{imported.fileName}, 실행 {runId}</span><span>평가 레이블이 있어도 검증되지 않았습니다. 내장 지표는 적용되지 않습니다.</span></div> : bundled && <>
@@ -94,6 +94,6 @@ function Demo({ g, onSelect }) {
 }
 
 export default function ModelDemo({ g, onSelect }) {
-  const identity = JSON.stringify([g.directed, g.nodes.map(node => node.id), g.edges.map(edge => [edge.source, edge.target])]);
+  const identity = JSON.stringify([g.directed, g.nodes.map(node => node.id), g.edges.map(edge => [edge.source, edge.target, edge.directed ?? g.directed])]);
   return <Demo key={identity} g={g} onSelect={onSelect} />;
 }

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeftRight, ArrowRight, MoveHorizontal } from 'lucide-react';
-import { compareNeighborhoods, edgeDirected, hasDirectedEdge } from './compare.js';
+import { compareNeighborhoods, comparisonState, edgeDirected, hasDirectedEdge } from './compare.js';
 import './compare.css';
 
 function Evidence({ paths, side, center, nodes, isDirected, onSelect }) {
@@ -21,11 +21,11 @@ function Evidence({ paths, side, center, nodes, isDirected, onSelect }) {
   </div>;
 }
 
-function Comparison({ g, onSelect }) {
-  const [a, setA] = useState(g.nodes[0].id);
-  const [b, setB] = useState(g.nodes[1].id);
-  const [direction, setDirection] = useState('upstream');
-  const [hops, setHops] = useState(1);
+function Comparison({ g, onSelect, state, onChange }) {
+  const current = comparisonState(g, state), { a, b, direction, hops } = current;
+  const update = change => onChange({ ...current, ...change });
+  const setA = value => update({ a: value }), setB = value => update({ b: value });
+  const setDirection = value => update({ direction: value }), setHops = value => update({ hops: value });
   const nodes = useMemo(() => new Map(g.nodes.map(node => [node.id, node])), [g]);
   const directed = useMemo(() => hasDirectedEdge(g), [g]);
   const isDirected = edge => edgeDirected(g, edge);
@@ -43,7 +43,7 @@ function Comparison({ g, onSelect }) {
       <label><span>A</span><select aria-label="노드 A" value={a} onChange={event => setA(event.target.value)}>
         {g.nodes.map(node => <option key={node.id} value={node.id} disabled={node.id === b}>{node.label}</option>)}
       </select></label>
-      <button type="button" className="compare-swap" title="A와 B 바꾸기" aria-label="A와 B 바꾸기" onClick={() => { setA(b); setB(a); }}><ArrowLeftRight size={17} /></button>
+      <button type="button" className="compare-swap" title="A와 B 바꾸기" aria-label="A와 B 바꾸기" onClick={() => update({ a: b, b: a })}><ArrowLeftRight size={17} /></button>
       <label><span>B</span><select aria-label="노드 B" value={b} onChange={event => setB(event.target.value)}>
         {g.nodes.map(node => <option key={node.id} value={node.id} disabled={node.id === a}>{node.label}</option>)}
       </select></label>
@@ -59,10 +59,10 @@ function Comparison({ g, onSelect }) {
     <p className="compare-status" role="status">A만 {result.groups.aOnly.length}, 공통 {result.groups.common.length}, B만 {result.groups.bOnly.length}, {total}개 노드</p>
     <div className="compare-lanes">{groups.map(([key, title, badge]) => <section key={key} className={`compare-lane compare-${key}`} aria-label={title}>
       <div className="compare-lane-heading"><span className="compare-membership">{badge}</span><h3>{title}</h3><b>{result.groups[key].length}</b></div>
-      <ul className="compare-node-list">{result.groups[key].map(({ node, aPaths, bPaths }) => <li className="compare-node" key={node.id}>
+      <ul className="compare-node-list">{result.groups[key].map(({ node, aPaths, bPaths, aTotal, bTotal }) => <li className="compare-node" key={node.id}>
         <div className="compare-node-heading"><button type="button" disabled={!onSelect} onClick={() => onSelect?.(node.id)}>{node.label}</button><span>{node.type}</span></div>
         <div className="compare-distances">{[['A', aPaths], ['B', bPaths]].filter(([, paths]) => paths.length).map(([side, paths]) => <span key={side}>{side}: {Math.min(...paths.map(path => path.edges.length))}단계</span>)}</div>
-        <details><summary>관측 경로 {aPaths.length + bPaths.length}개</summary>
+        <details><summary>관측 경로 {aTotal + bTotal}개{aPaths.length + bPaths.length < aTotal + bTotal ? ` (짧은 경로부터 ${aPaths.length + bPaths.length}개 표시)` : ''}</summary>
           {aPaths.length > 0 && <Evidence paths={aPaths} side="A" center={a} nodes={nodes} isDirected={isDirected} onSelect={onSelect} />}
           {bPaths.length > 0 && <Evidence paths={bPaths} side="B" center={b} nodes={nodes} isDirected={isDirected} onSelect={onSelect} />}
         </details>
@@ -73,8 +73,10 @@ function Comparison({ g, onSelect }) {
   </section>;
 }
 
-export default function Compare({ g, onSelect }) {
+// The parent may own the choices (state/onChange) so they survive leaving the tab; otherwise
+// they live here. Choices that no longer fit the graph fall back to the defaults.
+export default function Compare({ g, onSelect, state, onChange }) {
+  const [local, setLocal] = useState(null);
   if (g.nodes.length < 2) return <section className="compare-view"><p role="status">비교할 노드가 두 개 이상 필요합니다.</p></section>;
-  // Reset choices if a new graph arrives, without retaining IDs from the old graph.
-  return <Comparison key={JSON.stringify(g.nodes.map(node => node.id))} g={g} onSelect={onSelect} />;
+  return <Comparison g={g} onSelect={onSelect} state={onChange ? state : local} onChange={onChange ?? setLocal} />;
 }

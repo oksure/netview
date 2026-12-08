@@ -418,3 +418,17 @@ test('missing or invalid cameras keep normal initial fit and wait for a real vie
     assert.deepEqual(fg.calls, [])
   }
 })
+
+test('hidden nodes saved after a fixed-to-force switch restore at their force position', () => {
+  const saved = {version: 1, nodes: [
+    {id: 'a', x: 0, y: 0, pinned: false},
+    {id: 'b', x: 77.9, y: 45, pinned: false, forceX: 9800, forceY: 1},
+  ], camera: null}
+  const replay = createLayoutStore(saved)
+  replay.prepare(graph(['a']), 'circle')
+  replay.prepare(graph(['a']), 'force')
+  const resaved = JSON.parse(JSON.stringify(replay.snapshot()))
+  assert.deepEqual(resaved.nodes.find(node => node.id === 'b'), {id: 'b', x: 9800, y: 1, pinned: false})
+  const [, b] = createLayoutStore(resaved).prepare(graph(['a', 'b'])).nodes
+  assert.deepEqual(position(b), {x: 9800, y: 1})
+})

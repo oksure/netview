@@ -489,3 +489,22 @@ test('recipe export/load never uses network or storage and fails without WebCryp
     Object.defineProperty(globalThis, 'crypto', original);
   }
 });
+
+test('Back history round-trips with the view, one entry per earlier step, unknown steps as null', () => {
+  const step = {scope: 'ego', mode: 'circle', frozen: false, labels: true, expanded: ['__proto__'], relation: 'works with', camera: {x: 1, y: 2, k: 0.5}};
+  const value = {...view(), history: [step, null]};
+  assert.deepEqual(parseSession(stringifySession(graph(), value)).view.history, [step, null]);
+  assert.equal(Object.hasOwn(createSession(graph(), view()).view, 'history'), false);
+  for (const history of [[step, step, step], [{...step, scope: 'wide'}], [{...step, expanded: ['missing']}],
+    [{...step, extra: 1}], [{...step, camera: {x: 0, y: 0, k: 0}}], [{...step, frozen: 'no'}], 'nope'])
+    assert.throws(() => createSession(graph(), {...view(), history}));
+});
+
+test('CSV attribute cells read only own fields, never inherited object members', () => {
+  const value = {name: 'G', directed: false, nodes: [
+    {id: 'a', label: 'a', type: 't', attrs: {toString: 'own', valueOf: 'v'}},
+    {id: 'b', label: 'b', type: 't', attrs: {}},
+  ], edges: []};
+  const lines = graphCsv(value, 'nodes').trim().split('\r\n');
+  assert.equal(lines[2], '"b","b","t","","","",""');
+});
