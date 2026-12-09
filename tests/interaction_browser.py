@@ -82,6 +82,15 @@ class Probe:
     inside = [i for i in ids if margin <= nodes[i]["sx"] <= s["width"] - margin and margin <= nodes[i]["sy"] <= s["height"] - margin]
     return len(inside) / max(1, len(ids))
 
+  def wait_uncovered(self, timeout=3.0):
+    """Poll until every node is on screen and uncovered (or `timeout`), return the last fraction."""
+    end = time.time() + timeout
+    while True:
+      frac = self.uncovered_fraction()
+      if frac == 1 or time.time() >= end:
+        return frac
+      self.page.wait_for_timeout(100)
+
   def uncovered_fraction(self):
     """Share of nodes that are on screen and not hidden under the toolbar, legend or buttons."""
     return self.page.evaluate("""() => {
@@ -362,8 +371,7 @@ def sc_home(page, vp):
   expect(page.get_by_role("combobox", name="탐색 범위")).to_have_value("all")
   expect(page.get_by_role("combobox", name="레이아웃")).to_have_value("force")
   probe.settle()
-  page.wait_for_timeout(500)
-  frac = probe.uncovered_fraction()
+  frac = probe.wait_uncovered()
   check("whole graph visible and uncovered after home", frac == 1, f"{frac:.0%} visible")
   expect(page.get_by_role("button", name="이전 노드")).to_be_disabled()
   # The keyboard shortcut does the same.
@@ -387,8 +395,7 @@ def sc_ego_refits(page, vp):
   for i in (0, 1, 2):
     page.locator(".peers [data-peer]").nth(i).click()
     probe.settle()
-    page.wait_for_timeout(450)
-    frac = probe.uncovered_fraction()
+    frac = probe.wait_uncovered()
     check("new neighbourhood visible", frac == 1, f"step {i}: {frac:.0%} visible")
   return "ok"
 
@@ -412,7 +419,7 @@ def sc_fit_button(page, vp):
   page.get_by_role("button", name="화면 맞춤").click()
   page.wait_for_timeout(100)
   probe.still()
-  frac = probe.uncovered_fraction()
+  frac = probe.wait_uncovered()
   check("fit shows everything, nothing under the overlays", frac == 1, f"{frac:.0%} visible")
   # Fit is not a tiny graph in a corner: it fills the space the overlays leave free.
   nodes, s = probe.nodes(), free_area(page)
@@ -448,8 +455,7 @@ def sc_datasets_first_screen(page, vp):
     page.wait_for_timeout(200)
     probe.ready()
     nodes = probe.settle()
-    page.wait_for_timeout(500)
-    frac = probe.uncovered_fraction()
+    frac = probe.wait_uncovered()
     check(f"{key}: all nodes finite", all(math.isfinite(n["x"]) and math.isfinite(n["y"]) for n in nodes.values()))
     check(f"{key}: first screen shows everything", frac == 1, f"{frac:.0%} visible")
     out.append(f"{key} {len(nodes)}")
@@ -805,8 +811,7 @@ def monkey(page, vp, steps, seed):
     check("focus shown", focus.strip(), ctx)
     if name in ("fit", "home"):
       probe.settle()
-      page.wait_for_timeout(500)
-      frac = probe.uncovered_fraction()
+      frac = probe.wait_uncovered()
       if frac != 1:
         ns, cam = probe.nodes(), probe.camera()
         xs, ys = [n["sx"] for n in ns.values()], [n["sy"] for n in ns.values()]
