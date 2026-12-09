@@ -243,6 +243,7 @@ test('one explicit year clause is deterministic while remaining intent stays enu
     ['2020년 이후의 논문', 'peer', 'gte', '논문'],
     ['2020년 이후의 이웃', 'peer', 'gte', '이웃'],
     ['이 논문을 인용한 2020년 이전의 논문', 'peer', 'lte', '이 논문을 인용한   논문'],
+    ['이 노드가 연결된 노드 2020년 이후', 'peer', 'gte', '이 노드가 연결된 노드'],
     ['For this paper, show incoming papers published after 2020', 'peer', 'gt', 'for this paper, show incoming papers published'],
     // A bare clause after the node phrase still dates the citing papers.
     ['Papers citing this paper after 2020', 'peer', 'gt', 'papers citing this paper'],
@@ -262,6 +263,41 @@ test('one explicit year clause is deterministic while remaining intent stays enu
     assert.equal(input.messages.length, 2);
   }
   assert.equal(calls.length, cases.length);
+});
+
+test('Korean outgoing relative clauses date the peer, not the selected subject', async t => {
+  const { env, calls } = setup(t, '{"op":"outgoing"}');
+  const cases = [
+    ['이 논문이 인용한 논문 중 2020년 이후 것은?', '이 논문이 인용한 논문   것은?'],
+    ['이 논문이 인용하는 논문 2020년 이후', '이 논문이 인용하는 논문'],
+    ['이 노드가 가리키는 노드 2020년 이후', '이 노드가 가리키는 노드'],
+  ];
+  for (const [question, remaining] of cases) {
+    await expectJson(await worker.fetch(request({ question }), env), 200,
+      { op: 'outgoing', yearFilter: { target: 'peer', operator: 'gte', year: 2020 } });
+    assert.equal(calls.at(-1).input.messages[1].content, remaining);
+  }
+  assert.equal(calls.length, cases.length);
+});
+
+test('an English plural relative clause dates the peers even after a selected-node reference', async t => {
+  const { env, calls } = setup(t, '{"op":"incoming"}');
+  const question = 'Papers citing this paper that were published after 2020';
+  await expectJson(await worker.fetch(request({ question }), env), 200,
+    { op: 'incoming', yearFilter: { target: 'peer', operator: 'gt', year: 2020 } });
+  assert.equal(calls[0].input.messages[1].content, 'papers citing this paper that were published');
+});
+
+test('English conditions on the selected node do not turn into peer year filters', async t => {
+  const { env, calls, statements } = setup(t);
+  for (const question of [
+    'Show neighbors if it was cited after 2020',
+    "If it's after 2020, show neighbors",
+    'Show neighbors when that paper got cited before 2020',
+    'Show neighbors if this paper were published after 2020',
+  ]) await expectJson(await worker.fetch(request({ question }), env), 200, { op: 'unsupported' });
+  assert.equal(calls.length, 0);
+  assert.equal(statements.length, 0);
 });
 
 test('ambiguous, compound, invalid, negated or extra year conditions fail before budget and model', async t => {
@@ -293,6 +329,7 @@ test('ambiguous, compound, invalid, negated or extra year conditions fail before
     'Show neighbors if it was published after 2020',
     'Neighbors of the paper published after 2020',
     '이 논문이 만약 2020년 이후에 나왔다면 이웃을 보여줘',
+    '이 논문이 다른 논문을 2020년 이후에 인용했다면 이웃을 보여줘',
     '2020년 이후의 이 논문을 인용한 논문',
   ]) await expectJson(await worker.fetch(request({ question }), env), 200, { op: 'unsupported' });
   assert.equal(calls.length, 0);

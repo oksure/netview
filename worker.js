@@ -65,9 +65,10 @@ const SELECTED_NODE = /\b(?:this|the (?:current|selected)|current|selected)\s+(?
 // English references to the selected node besides SELECTED_NODE: a lone pronoun and a singular
 // definite noun ("the paper", "that paper", "this work").
 const ENGLISH_NODE_REF = /\b(?:it|itself)\b|\b(?:the|that)\s+(?:node|paper|article)\b(?!s)|\bthis\s+work\b/gu;
-// Words between the node and the year clause that tie the year to the node.
-const NODE_PARTICIPLE = /^\s*,?\s*(?:(?:that|which)\s+)?(?:(?:if|when)\s+(?:\u0000\s+)?)?(?:(?:was|is|were|got|has been)\s+)?(?:(?:first|originally|only)\s+)?(?:published|written|released|appeared|issued|came out|created|dated|authored|submitted|posted)\s*$/u;
+// A singular modifier can describe the selection; a plural "that were" describes the peers.
+const NODE_PARTICIPLE = /^\s*,?\s*(?:(?:that|which)\s+)?(?:(?:if|when)\s+)?(?:(?:was|is|got|has been)\s+)?(?:(?:first|originally|only)\s+)?(?:published|written|released|appeared|issued|came out|created|dated|authored|submitted|posted)\s*$/u;
 const SELECTED_SUBJECT = /(?:이|현재|선택한|선택된|본)\s*(?:노드|논문)\s*(?:이|가|은|는)(?=\s|$)/u;
+const PEER_RELATIVE = /^\s+(?:인용한|인용하는|참조한|참조하는|가리킨|가리키는|연결한|연결하는|연결된|연결되는)\s+(?:논문|노드|이웃)(?:들)?(?:\s+중(?:에서)?)?\s*$/u;
 
 // Only the year clause is parsed locally. The planner still classifies the
 // remaining public question with its original enum-only schema and no graph data.
@@ -90,18 +91,20 @@ function questionPlan(question) {
   if (!found) return null;
   const { operator, match } = found;
   const before = normalized.slice(0, match.index);
-  // A clause that describes the selected node itself ("neighbors of this paper published after
-  // 2020", "neighbors if this paper was published after 2020", "if it was published after 2020")
-  // filters that node, not its peers. A bare clause after the node ("papers citing this paper after
-  // 2020", "papers that cite it after 2020") still dates the citing papers. In Korean, a selected-node
-  // subject anywhere before the clause ("이 논문이 만약 2020년 이후에") or a 의 clause that modifies
-  // the selected node ("2020년 이후의 이 논문") does the same.
   const after = normalized.slice(match.index + match[0].length);
+  // A Korean selected-node subject may bind the date to the selection, unless it heads a
+  // relative clause describing a peer ("이 논문이 인용한 논문 중 2020년 이후").
+  const subject = before.match(SELECTED_SUBJECT);
+  if (subject && !PEER_RELATIVE.test(before.slice(subject.index + subject[0].length))) return null;
+  if (/의$/u.test(match[0]) && /^\s*(?:이|현재|선택한|선택된|본)\s*(?:노드|논문)/u.test(after)) return null;
   if (/[a-z]/u.test(match[0])) {
     const marked = before.replace(SELECTED_NODE, ' \u0000 ').replace(ENGLISH_NODE_REF, ' \u0000 ');
+    // Do not strip a year from a condition on the selection, regardless of its verb.
+    if (/\b(?:if|when)\s+\u0000/u.test(marked)) return null;
+    // A bare date after a selected-node reference can still describe its peers.
     const nearest = marked.match(/.*(\u0000|\b(?:nodes?|papers?|articles?|neighbou?rs?|edges?|links?|connections?)\b)(.*)$/su);
     if (nearest?.[1] === '\u0000' && NODE_PARTICIPLE.test(nearest[2])) return null;
-  } else if (SELECTED_SUBJECT.test(before) || (/의$/u.test(match[0]) && /^\s*(?:이|현재|선택한|선택된|본)\s*(?:노드|논문)/u.test(after))) return null;
+  }
   let remaining = normalized.slice(0, match.index) + ' ' + normalized.slice(match.index + match[0].length);
   // A second date, range, negation, or qualification cannot be silently erased.
   if (/\d|\b(?:not|never|without|unless|inclusive|exclusive|between|until|or|since|before|after|during|through|around|circa|approximately|bc|bce|ad|ce|fiscal)\b|아닌|않|아니|제외|부터|까지|쯤|경/u.test(remaining)) return null;
@@ -111,7 +114,8 @@ function questionPlan(question) {
   remaining = (prefix + ' ' + suffix).trim();
   const subjects = remaining.replace(SELECTED_NODE, '');
   const peer = /\b(?:nodes?|papers?|articles?|neighbou?rs?)\b|논문|노드|이웃/u.test(subjects);
-  const edge = /\b(?:edges?|links?|connections?)\b|간선|엣지|연결/u.test(subjects);
+  // 연결 is an edge noun, but 연결된 or 연결하는 can describe the peer instead.
+  const edge = /\b(?:edges?|links?|connections?)\b|간선|엣지|연결(?!한|하는|된|되는)/u.test(subjects);
   if (peer === edge || hasUnsupportedQualifier(remaining)) return null;
   return { question: remaining, yearFilter: { target: peer ? 'peer' : 'edge', operator, year: Number(match[1]) } };
 }
