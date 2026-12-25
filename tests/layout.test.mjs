@@ -442,3 +442,16 @@ test('a view gets the same fixed places again after other neighbours were visite
     assert.deepEqual(places(view), before)
   }
 })
+
+test('Back through a snapshot gives the fixed places of its own view, and the force places in force mode', () => {
+  const view = graph(['a', 'b', 'c']), other = graph(['b', 'd', 'e', 'f'])
+  const places = nodes => nodes.map(position)
+  for (const mode of ['circle', 'columns']) {
+    const store = createLayoutStore(), force = places(store.prepare(view).nodes)
+    const before = places(store.prepare(view, mode).nodes)
+    store.prepare(other, mode)
+    const saved = store.snapshot()
+    assert.deepEqual(places(createLayoutStore(saved).prepare(view, mode).nodes), before)
+    assert.deepEqual(places(createLayoutStore(saved).prepare(view, 'force').nodes), force)
+  }
+})

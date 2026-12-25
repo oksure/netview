@@ -89,7 +89,6 @@ export function fixedPositions(nodes, mode) {
 export function createLayoutStore(initialLayout) {
   const initial = normalizeLayoutSnapshot(initialLayout)
   const restored = new Map(initial?.nodes.map(node => [node.id, node]) ?? [])
-  const replayed = new Map([...restored].filter(([, node]) => !node.pinned).map(([id, node]) => [id, point(node)]))
   const nodes = new Map(), pins = new Map(), force = new Map()
   let mode = 'force', frozen = false, fixed = new Map(), prepared = false
   for (const [id, node] of restored) {
@@ -98,7 +97,7 @@ export function createLayoutStore(initialLayout) {
   }
 
   function constrain(node) {
-    const pos = pins.get(node.id) ?? (mode !== 'force' ? replayed.get(node.id) ?? fixed.get(node.id) : null)
+    const pos = pins.get(node.id) ?? (mode !== 'force' ? fixed.get(node.id) : null)
     if (pos) Object.assign(node, pos)
     if (pos || frozen) {
       node.fx = node.x
@@ -116,7 +115,6 @@ export function createLayoutStore(initialLayout) {
     prepare(data, nextMode = 'force', nextFrozen = false) {
       if (mode === 'force') for (const node of nodes.values()) force.set(node.id, point(node))
       const previousMode = mode
-      if (prepared && nextMode !== mode) replayed.clear()
       const added = data.nodes.filter(node => !nodes.has(node.id))
       const seeds = fixedPositions([...nodes.values(), ...added], 'circle')
       const indices = new Map([...seeds.keys()].map((id, i) => [id, i]))
@@ -124,7 +122,7 @@ export function createLayoutStore(initialLayout) {
         let node = nodes.get(original.id)
         if (!node) {
           const i = indices.get(original.id), radius = 12 * Math.sqrt(i + 0.5), angle = i * Math.PI * (3 - Math.sqrt(5))
-          const pos = replayed.get(original.id) ?? (nextMode === 'force' ? force.get(original.id) : null)
+          const pos = nextMode === 'force' ? force.get(original.id) : null
           node = {...original, x: radius * Math.cos(angle), y: radius * Math.sin(angle), ...pos, vx: 0, vy: 0}
           for (const key of ['fx', 'fy']) delete node[key]
           nodes.set(node.id, node)
