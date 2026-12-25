@@ -432,3 +432,13 @@ test('hidden nodes saved after a fixed-to-force switch restore at their force po
   const [, b] = createLayoutStore(resaved).prepare(graph(['a', 'b'])).nodes
   assert.deepEqual(position(b), {x: 9800, y: 1})
 })
+
+test('a view gets the same fixed places again after other neighbours were visited', () => {
+  for (const mode of ['circle', 'columns']) {
+    const store = createLayoutStore(), view = graph(['a', 'b', 'c'])
+    const places = data => new Map(store.prepare(data, mode).nodes.map(node => [node.id, position(node)]))
+    const before = places(view)
+    places(graph(['b', 'd', 'e', 'f']))
+    assert.deepEqual(places(view), before)
+  }
+})

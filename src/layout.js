@@ -137,7 +137,8 @@ export function createLayoutStore(initialLayout) {
       }
       mode = nextMode
       frozen = nextFrozen
-      fixed = fixedPositions([...nodes.values()], mode)
+      // From the nodes on screen, so the same view always has the same places, wherever the user has been.
+      fixed = fixedPositions(data.nodes, mode)
       for (const node of nodes.values()) {
         if (prepared && mode === 'force' && previousMode !== 'force') {
           Object.assign(node, force.get(node.id) ?? seeds.get(node.id))
